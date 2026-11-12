@@ -78,18 +78,43 @@ Para correr el código fuente:
 * Python 3.10 o superior.
 * Dependencias de `requirements.txt`.
 
-### Linux (Debian / Ubuntu / MX, Fedora y Bazzite)
+### Linux
+
+#### Opción A: Bazzite / SteamOS / Fedora Atomic (Silverblue, Kinoite, Aurora)
+
+En distros con sistema de archivos inmutable, usa el instalador automatizado de un solo comando:
+
+```bash
+chmod +x install-bazzite.sh
+./install-bazzite.sh
+```
+
+El script se encarga de todo sin tocar el sistema base:
+1. Crea un contenedor Distrobox (`l4d2-loader`) con Fedora.
+2. Instala Python, GTK3, mpv y utilidades en el contenedor.
+3. Prepara el entorno virtual con Flet.
+4. Genera el lanzador `launch-bazzite.sh` (con soporte para Wayland/X11 y `distrobox-host-exec` para lanzar Steam).
+5. Crea el acceso directo en tu menú de aplicaciones ("L4D2 Mod Loader").
+
+Luego puedes lanzarlo desde el menú o con `./launch-bazzite.sh`.
+
+#### Opción B: Debian / Ubuntu / Mint / Arch / Fedora normal
 
 ```bash
 chmod +x run-linux.sh
 ./run-linux.sh
 ```
 
-`run-linux.sh` crea un entorno virtual en la primera ejecución, revisa las librerías que necesita Flet (GTK3, mpv, portapapeles, xdg-open) y muestra el comando de instalación según tu distro:
+`run-linux.sh` detecta si estás en Bazzite y te ofrecerá ejecutar el instalador automáticamente. En distros estándar, crea el venv y te indicará si falta algún paquete:
 
 * **Debian / Ubuntu / MX**: `sudo apt install python3-venv libgtk-3-0 libmpv2 xclip wl-clipboard xdg-utils`
 * **Fedora**: `sudo dnf install python3 gtk3 mpv-libs wl-clipboard xclip xdg-utils` (`mpv-libs` viene de RPM Fusion Free si no está en tus repos).
-* **Bazzite / Silverblue / Kinoite (inmutables)**: prueba `./run-linux.sh` directamente; si faltan librerías, lo más limpio es un contenedor (`distrobox create -n l4d2 -i fedora:latest`, instala los paquetes de Fedora dentro y ejecuta el script ahí) o, si prefieres, `rpm-ostree install mpv-libs wl-clipboard` y reiniciar.
+* **Arch / Manjaro**: `sudo pacman -S gtk3 mpv xclip wl-clipboard xdg-utils`
+
+Para agregar el icono a tu menú de aplicaciones:
+```bash
+./install-desktop.sh
+```
 
 Detalles:
 

@@ -64,10 +64,17 @@ def _linux_steam_roots():
                      "data", "Steam"),
         os.path.join(home, "snap", "steam", "common", ".local", "share", "Steam"),
     ]
-    # Bazzite/Silverblue: /home es un enlace a /var/home. Se prueban ambos.
+        # Bazzite/Silverblue: /home es un enlace a /var/home. Se prueban ambos.
     if home.startswith("/var/home/"):
         roots.append(os.path.join("/home", home[len("/var/home/"):],
                                   ".local", "share", "Steam"))
+        roots.append(os.path.join("/home", home[len("/var/home/"):],
+                                  ".var", "app", "com.valvesoftware.Steam", "data", "Steam"))
+    elif home.startswith("/home/"):
+        roots.append(os.path.join("/var/home", home[len("/home/"):],
+                                  ".local", "share", "Steam"))
+        roots.append(os.path.join("/var/home", home[len("/home/"):],
+                                  ".var", "app", "com.valvesoftware.Steam", "data", "Steam"))
     return roots
 
 
@@ -82,8 +89,9 @@ def _linux_library_roots():
     user = os.getenv("USER") or os.path.basename(os.path.expanduser("~"))
     bases = []
     for pattern in (
-            "/run/media/%s/*" % user, "/run/media/*/*",
-            "/var/run/media/%s/*" % user,
+            "/run/media/%s/*" % user, "/run/media/*/*", "/run/media/*",
+            "/run/media/deck/*",
+            "/var/run/media/%s/*" % user, "/var/run/media/*/*", "/var/run/media/*",
             "/media/%s/*" % user, "/media/*",
             "/var/mnt/*", "/mnt/*"):
         try:
@@ -354,7 +362,7 @@ class GameStatusError(OSError):
     """The process check could not prove that mutating game files is safe."""
 
 
-_LINUX_PROC_NAMES = {'left4dead2', 'hl2_linux', 'left4dead2_linux'}
+_LINUX_PROC_NAMES = {'left4dead2', 'hl2_linux', 'left4dead2_linux', 'left4dead2.exe'}
 
 
 def _l4d2_running_linux():
@@ -369,9 +377,9 @@ def _l4d2_running_linux():
         try:
             with open('/proc/%s/comm' % entry, encoding='utf-8', errors='replace') as file:
                 comm = file.read().strip().casefold()
-            if comm in _LINUX_PROC_NAMES:
+            if comm in _LINUX_PROC_NAMES or 'left4dead2' in comm:
                 return True
-            if comm.startswith('hl2'):
+            if comm.startswith(('hl2', 'wine', 'proton')) or 'wine' in comm:
                 with open('/proc/%s/cmdline' % entry, 'rb') as file:
                     cmdline = file.read().decode('utf-8', 'replace').casefold()
                 if 'left4dead2' in cmdline or 'left 4 dead 2' in cmdline:

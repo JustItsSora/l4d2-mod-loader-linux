@@ -60,6 +60,11 @@ class GamePathTests(unittest.TestCase):
         self.assertEqual(local['source_kind'], 'local')
         self.assertEqual(len(ids), 2)
 
+    def test_linux_proc_names_includes_proton_and_native(self):
+        self.assertIn("left4dead2.exe", l4d2_game._LINUX_PROC_NAMES)
+        self.assertIn("hl2_linux", l4d2_game._LINUX_PROC_NAMES)
+        self.assertIn("left4dead2", l4d2_game._LINUX_PROC_NAMES)
+
 
 if __name__ == "__main__":
     unittest.main()

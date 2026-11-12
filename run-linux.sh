@@ -1,35 +1,108 @@
 #!/usr/bin/env bash
-# Lanzador para Linux: Debian/Ubuntu/MX, Fedora y distros inmutables (Bazzite,
-# Silverblue, Kinoite). Crea un venv local en la primera ejecucion.
+# Lanzador para Linux: Debian/Ubuntu/MX, Fedora, Arch, openSUSE y distros
+# inmutables (Bazzite, Silverblue, Kinoite, Aurora).
+# Crea un venv local en la primera ejecucion.
 set -e
 cd "$(dirname "$(readlink -f "$0")")"
 
+# ─── Detección de sistema inmutable (Bazzite / Fedora Atomic) ────────
+_is_immutable() {
+  [ -e /run/ostree-booted ] || command -v rpm-ostree >/dev/null 2>&1
+}
+
+_inside_distrobox() {
+  [ -n "${DISTROBOX_ENTER_PATH:-}" ] || [ -f /run/.containerenv ]
+}
+
+# Si estamos en un sistema inmutable y NO dentro de un contenedor,
+# redirigir al instalador de Bazzite.
+if _is_immutable && ! _inside_distrobox; then
+  # Si ya existe el lanzador de Bazzite, usarlo directamente.
+  if [ -x ./launch-bazzite.sh ]; then
+    exec ./launch-bazzite.sh "$@"
+  fi
+
+  echo ""
+  echo "╔══════════════════════════════════════════════════════════════╗"
+  echo "║  Sistema inmutable detectado (Bazzite / Fedora Atomic)     ║"
+  echo "╠══════════════════════════════════════════════════════════════╣"
+  echo "║  Este sistema tiene el rootfs de solo lectura.             ║"
+  echo "║  El mod loader necesita un contenedor Distrobox para       ║"
+  echo "║  instalar las dependencias (Python, GTK3, mpv).            ║"
+  echo "╚══════════════════════════════════════════════════════════════╝"
+  echo ""
+
+  if [ -x ./install-bazzite.sh ]; then
+    echo "  Ejecuta el instalador automático:"
+    echo "    ./install-bazzite.sh"
+    echo ""
+    printf "  ¿Ejecutar ahora? [S/n] "
+    read -r ans
+    if [[ ! "$ans" =~ ^[nN]$ ]]; then
+      exec ./install-bazzite.sh
+    fi
+  else
+    echo "  Opciones:"
+    echo "    1. Usa un contenedor Distrobox:"
+    echo "       distrobox create -n l4d2 -i fedora:latest"
+    echo "       distrobox enter l4d2 -- sudo dnf install -y python3 gtk3 mpv-libs wl-clipboard xdg-utils"
+    echo "       distrobox enter l4d2 -- ./run-linux.sh"
+    echo ""
+    echo "    2. Instala en el sistema (requiere reinicio):"
+    echo "       sudo rpm-ostree install mpv-libs wl-clipboard"
+    echo "       systemctl reboot"
+  fi
+  exit 1
+fi
+
+# ─── Buscar Python ──────────────────────────────────────────────────
 PYTHON="${PYTHON:-python3}"
 
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
   echo "[!] No se encontro $PYTHON."
   echo "    Debian/Ubuntu: sudo apt install python3 python3-venv"
   echo "    Fedora:        sudo dnf install python3"
-  echo "    Bazzite:       usa un contenedor: distrobox create -n l4d2 -i fedora:latest"
+  if _is_immutable; then
+    echo "    Bazzite:       usa un contenedor: distrobox create -n l4d2 -i fedora:latest"
+  fi
   exit 1
 fi
 
+# ─── Crear entorno virtual ──────────────────────────────────────────
 if [ ! -d .venv ]; then
   echo "[*] Creando entorno virtual (.venv)..."
-  if ! "$PYTHON" -m venv .venv; then
-    rm -rf .venv
-    echo "[!] No se pudo crear el entorno virtual."
-    echo "    Debian/Ubuntu: sudo apt install python3-venv"
-    echo "    Fedora/Bazzite: sudo dnf install python3 (o usa distrobox)"
-    exit 1
+
+  # En Fedora 39+ / distros con PEP 668, python3 -m venv puede fallar
+  # si falta ensurepip. Intentar primero con --without-pip como fallback.
+  if ! "$PYTHON" -m venv .venv 2>/dev/null; then
+    echo "[*] Reintentando sin ensurepip (PEP 668)..."
+    if ! "$PYTHON" -m venv --without-pip .venv 2>/dev/null; then
+      rm -rf .venv
+      echo "[!] No se pudo crear el entorno virtual."
+      echo "    Debian/Ubuntu: sudo apt install python3-venv"
+      echo "    Fedora/Bazzite: sudo dnf install python3"
+      if _inside_distrobox; then
+        echo "    (Dentro de Distrobox: sudo dnf install python3-pip python3-devel)"
+      fi
+      exit 1
+    fi
+    # Instalar pip manualmente en el venv sin ensurepip
+    echo "[*] Instalando pip en el entorno virtual..."
+    curl -sSL https://bootstrap.pypa.io/get-pip.py | .venv/bin/python 2>/dev/null \
+      || "$PYTHON" -c "import urllib.request; urllib.request.urlretrieve('https://bootstrap.pypa.io/get-pip.py', '/tmp/get-pip.py')" \
+      && .venv/bin/python /tmp/get-pip.py 2>/dev/null \
+      || {
+        rm -rf .venv
+        echo "[!] No se pudo instalar pip. Instala python3-pip e intenta de nuevo."
+        exit 1
+      }
   fi
-  .venv/bin/pip install --upgrade pip
-  .venv/bin/pip install "flet[desktop]==0.86.5"
+
+  .venv/bin/pip install --upgrade pip 2>&1 | tail -1
+  .venv/bin/pip install "flet[desktop]==0.86.5" 2>&1 | tail -3
 fi
 
-# --- Dependencias del cliente Flet (GTK3, mpv, portapapeles, xdg-open) -------
-# Se comprueban las librerias reales (ldconfig) y no el gestor de paquetes, asi
-# funciona igual en apt, dnf y rpm-ostree.
+# ─── Dependencias del cliente Flet (GTK3, mpv, portapapeles, xdg-open) ──
 have_lib() {
   local ldconfig
   ldconfig="$(command -v ldconfig || echo /sbin/ldconfig)"
@@ -40,7 +113,9 @@ missing=""
 have_lib "libgtk-3.so.0" || missing="$missing gtk3"
 have_lib "libmpv.so"     || missing="$missing mpv"
 command -v xdg-open >/dev/null 2>&1 || missing="$missing xdg-utils"
-if [ -n "$WAYLAND_DISPLAY" ]; then
+
+# Portapapeles: detectar Wayland vs X11
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
   command -v wl-copy >/dev/null 2>&1 || command -v xclip >/dev/null 2>&1 || missing="$missing clipboard"
 else
   command -v xclip >/dev/null 2>&1 || command -v xsel >/dev/null 2>&1 || missing="$missing clipboard"
@@ -50,16 +125,24 @@ if [ -n "$missing" ]; then
   echo "[!] Faltan componentes:$missing"
   . /etc/os-release 2>/dev/null || true
   family="${ID:-} ${ID_LIKE:-}"
-  if [ -e /run/ostree-booted ] || command -v rpm-ostree >/dev/null 2>&1; then
-    # Bazzite / Silverblue / Kinoite: sistema de solo lectura.
+
+  if _inside_distrobox; then
+    # Dentro de un contenedor Distrobox: dnf funciona normal.
+    echo "    Dentro de Distrobox: sudo dnf install -y gtk3 mpv-libs wl-clipboard xclip xdg-utils"
+    printf "    ¿Instalar ahora? [S/n] "
+    read -r ans
+    if [[ ! "$ans" =~ ^[nN]$ ]]; then
+      sudo dnf install -y gtk3 mpv-libs wl-clipboard xclip xdg-utils libappindicator-gtk3 2>&1 | tail -5
+    fi
+  elif _is_immutable; then
+    # Host inmutable, fuera de contenedor (no deberiamos llegar aqui,
+    # pero por si alguien fuerza la ejecucion).
     echo "    Sistema inmutable detectado (${PRETTY_NAME:-Fedora Atomic})."
     if command -v ujust >/dev/null 2>&1; then
       echo "    Opcion 1 (recomendada en Bazzite): ujust game-support"
     fi
     echo "    Opcion 2: ejecutar dentro de un contenedor:"
-    echo "      distrobox create -n l4d2 -i fedora:latest"
-    echo "      distrobox enter l4d2 -- sudo dnf install -y python3 gtk3 mpv-libs wl-clipboard xdg-utils"
-    echo "      distrobox enter l4d2 -- ./run-linux.sh"
+    echo "      ./install-bazzite.sh"
     echo "    Opcion 3: sudo rpm-ostree install mpv-libs wl-clipboard  (y reiniciar)"
   elif echo "$family" | grep -qiE "fedora|rhel|centos"; then
     echo "    Instala con: sudo dnf install gtk3 mpv-libs wl-clipboard xclip xdg-utils"
@@ -74,6 +157,24 @@ if [ -n "$missing" ]; then
     echo "    Instala con: sudo xbps-install gtk3 mpv xclip wl-clipboard xdg-utils"
   else
     echo "    Instala con: sudo apt install libgtk-3-0 libmpv2 xclip wl-clipboard xdg-utils"
+  fi
+fi
+
+# ─── Workaround GTK/Wayland para Bazzite ────────────────────────────
+# Flet usa GTK3 internamente. En Bazzite con Wayland puro, el backend
+# GTK a veces falla con errores de protocolo. Forzar x11 como fallback
+# si no se ha definido explicitamente.
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${GDK_BACKEND:-}" ]; then
+  # Probar si GTK funciona en wayland; si no, usar x11
+  if ! "$PYTHON" -c "
+import ctypes, os
+os.environ.setdefault('GDK_BACKEND', 'wayland')
+try:
+    gtk = ctypes.CDLL('libgtk-3.so.0')
+except:
+    pass
+" 2>/dev/null; then
+    export GDK_BACKEND=x11
   fi
 fi
 
