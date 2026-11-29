@@ -21,7 +21,7 @@ def _read():
     try:
         with open(_path(), encoding='utf-8') as file:
             data = json.load(file)
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError, OSError):
         return {}
     if not isinstance(data, dict) or any(
             not isinstance(values, dict) or any(

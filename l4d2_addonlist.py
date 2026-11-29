@@ -106,29 +106,43 @@ def disable_workshop(l4d2, addon_ids, log=print):
     if not ids:
         return {}
     values = {workshop_entry(i): "0" for i in ids}
-    previous = set_entry_values(l4d2, values, log)
-    if previous:
-        data = _load_state()
-        entry = data.setdefault(_game_key(l4d2), {})
-        entry.update(previous)
-        if not _save_state(data):
-            log("[!] No se pudo guardar el estado de addonlist.txt.")
-    return previous
+    current = read_entries(l4d2)
+    previous = {name: current[name] for name in values
+                if name in current and current[name] != "0"}
+    if not previous:
+        return {}
+    data = _load_state()
+    entry = data.setdefault(_game_key(l4d2), {})
+    entry.update(previous)
+    if not _save_state(data):
+        raise OSError("No se pudo guardar el estado de addonlist.txt; "
+                      "no se modifica el juego.")
+    return set_entry_values(l4d2, values, log)
 
 
 def restore_entries(l4d2, log=print):
     """Devuelve las entradas de addonlist.txt al valor que tenian antes."""
     data = _load_state()
-    entry = data.get(_game_key(l4d2))
-    if not entry:
+    key = _game_key(l4d2)
+    entry = data.get(key)
+    if not isinstance(entry, dict) or not entry:
         return False
     values = {name: (value if value in ("0", "1") else "1")
               for name, value in entry.items()}
-    set_entry_values(l4d2, values, log)
-    data.pop(_game_key(l4d2), None)
+    changed = set_entry_values(l4d2, values, log)
+    failed = [name for name in values if name not in changed]
+    remaining = {name: value for name, value in entry.items()
+                 if name in failed}
+    if remaining:
+        data[key] = remaining
+    else:
+        data.pop(key, None)
     if not _save_state(data):
         log("[!] No se pudo actualizar el estado de addonlist.txt.")
-    return True
+        return False
+    if failed:
+        log("[!] No se pudieron restaurar: " + ", ".join(failed))
+    return not failed
 
 
 def pending_changes(l4d2):

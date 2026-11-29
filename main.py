@@ -76,6 +76,7 @@ def main(page: ft.Page):
                 setattr(page.window, name, value)
             page.window.resizable = True
             page.window.maximizable = True
+            page.window.prevent_close = True
             if os.path.isfile(ICONO):
                 page.window.icon = ICONO
     except Exception:
@@ -342,7 +343,7 @@ def main(page: ft.Page):
             toasts_column.controls.pop(0)
         toasts_column.controls.append(pill)
         toast_wrapper.visible = True
-        page.update()
+        safe_update()
         dbg("toast show: %s" % msg)
 
         def show_in():
@@ -790,6 +791,16 @@ def main(page: ft.Page):
     def collect_health_snapshot(refresh_running=False):
         return diagnostics.collect_health_snapshot(
             state, _cfg_path, refresh_running=refresh_running, log=dbg)
+
+    async def refresh_health_async(refresh_running=False):
+        try:
+            snapshot = await asyncio.to_thread(
+                collect_health_snapshot, refresh_running)
+        except Exception as ex:
+            dbg("health snapshot ERR %r" % ex)
+            return
+        if not state["_closing"]:
+            state["_health_snapshot"] = snapshot
 
     def do_restore_last_config(e=None):
         if not state["l4d2"]:
@@ -1348,6 +1359,8 @@ def main(page: ft.Page):
             release = None
         finally:
             state["_update_busy"] = False
+        if state["_closing"]:
+            return
         if not release or not release.get("tag_name"):
             if not silent:
                 notify("No se pudo consultar GitHub.", "err")
@@ -1355,6 +1368,7 @@ def main(page: ft.Page):
         version = str(release["tag_name"]).lstrip("v")
         if not l4d2_updater.is_newer(APP_VERSION, version):
             state["update_info"] = None
+            await refresh_health_async()
             sidebar_holder.content = build_sidebar()
             safe_update()
             if not silent:
@@ -1362,6 +1376,7 @@ def main(page: ft.Page):
                        "ok")
             return
         state["update_info"] = {"version": version, "release": release}
+        await refresh_health_async()
         sidebar_holder.content = build_sidebar()
         safe_update()
         if not silent:
@@ -1410,9 +1425,13 @@ def main(page: ft.Page):
                 progress["done"] = done
                 progress["total"] = total or progress["total"]
 
-            task = asyncio.ensure_future(asyncio.to_thread(
-                l4d2_updater.download_asset, asset, destination, on_progress))
+            task = track_task(asyncio.ensure_future(asyncio.to_thread(
+                l4d2_updater.download_asset, asset, destination, on_progress)))
             while not task.done():
+                if state["_closing"]:
+                    task.cancel()
+                    state["_update_busy"] = False
+                    return
                 done = progress["done"]
                 total = progress["total"]
                 try:
@@ -1425,6 +1444,9 @@ def main(page: ft.Page):
                 except Exception:
                     pass
                 await asyncio.sleep(0.2)
+            if state["_closing"]:
+                state["_update_busy"] = False
+                return
             try:
                 await task
             except l4d2_updater.UpdateError as ex:
@@ -1439,20 +1461,28 @@ def main(page: ft.Page):
                 dbg("update download ERR %r" % ex)
                 notify("No se pudo descargar la actualizacion.", "err")
                 return
+            if state["_closing"]:
+                state["_update_busy"] = False
+                return
             try:
                 result = await asyncio.to_thread(
                     l4d2_updater.apply_update, destination,
                     l4d2_updater.app_root())
             except l4d2_updater.UpdateError as ex:
                 state["_update_busy"] = False
+                if state["_closing"]:
+                    return
                 notify(str(ex), "err")
                 return
             state["_update_busy"] = False
+            if state["_closing"]:
+                return
             progress_bar.value = 1
             status_text.value = "Actualizacion aplicada (%d archivos). " % (
                 result.get("files", 0))
             status_text.color = ACCENT
             state["update_info"] = None
+            await refresh_health_async()
             sidebar_holder.content = build_sidebar()
             safe_update()
             notify("Actualizacion aplicada. Reinicia el loader.", "ok")
@@ -1493,7 +1523,14 @@ def main(page: ft.Page):
             notify("No se pudo reiniciar el loader.", "err")
             return
         notify("Reiniciando...", "ok")
-        ui_later(0.6, lambda: (shutdown(), page.window.close()))
+
+        def _quit():
+            try:
+                page.run_task(close_window)
+            except Exception:
+                shutdown()
+
+        ui_later(0.6, _quit)
 
     async def toggle_vision(e):
         if not state["l4d2"]:
@@ -1540,9 +1577,13 @@ def main(page: ft.Page):
         await do_restore(e)
 
     def build_sidebar():
+        snapshot = state.get("_health_snapshot")
+        if snapshot is None:
+            snapshot = collect_health_snapshot()
+            state["_health_snapshot"] = snapshot
         return l4d2_sidebar.build_sidebar(
             state=state,
-            health_snapshot=collect_health_snapshot(),
+            health_snapshot=snapshot,
             icon_path=ICONO,
             on_play=do_play,
             on_nav=lambda view: switch_view(view),
@@ -1925,6 +1966,7 @@ def main(page: ft.Page):
             try:
                 if not state["l4d2"]:
                     continue
+                await refresh_health_async()
                 await _check_game_closed()
                 disk_addons = await asyncio.to_thread(
                     core.list_addons, state["l4d2"])
@@ -1954,6 +1996,7 @@ def main(page: ft.Page):
         was_running = state["_l4d2_was_running"]
         state["_l4d2_was_running"] = running_now
         if running_now != was_running:
+            await refresh_health_async(refresh_running=True)
             sidebar_holder.content = build_sidebar()
             safe_update()
         if not (was_running and not running_now):
@@ -2360,7 +2403,14 @@ def main(page: ft.Page):
                 if ok:
                     for c in compat_addons + packs:
                         state["selected_ids"].discard(c["id"])
-                    refresh_list(sync_active=True)
+                    try:
+                        if state["l4d2"]:
+                            state["active_ids"] = set(await asyncio.to_thread(
+                                core.currently_enabled, state["l4d2"]))
+                    except Exception as ex:
+                        dbg("active ids ERR %r" % ex)
+                    await refresh_health_async()
+                    refresh_list()
                     total = len(compat_addons) + len(packs)
                     msg = "%s habilitado%s correctamente" % (
                         _quant(total, "addon", "addons"),
@@ -3381,9 +3431,21 @@ def main(page: ft.Page):
         except Exception:
             apply_responsive_layout()
 
+    async def close_window():
+        shutdown()
+        try:
+            await page.window.destroy()
+        except Exception as ex:
+            dbg("window destroy ERR %r" % ex)
+
     def window_event(e):
         if getattr(e, "type", None) == ft.WindowEventType.CLOSE:
-            shutdown()
+            if state["_closing"]:
+                return
+            try:
+                page.run_task(close_window)
+            except Exception:
+                shutdown()
         elif getattr(e, "type", None) in (
                 ft.WindowEventType.RESIZE, ft.WindowEventType.RESIZED):
             resize_changed()

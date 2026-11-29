@@ -47,7 +47,10 @@ def diagnostic_warnings(snapshot):
         warnings.append("No se encontro gameinfo.txt.")
     elif snapshot.get("game_found") and not snapshot.get("gameinfo_writable"):
         warnings.append("gameinfo.txt no parece escribible.")
-    pending = int(snapshot.get("pending_cleanup_count") or 0)
+    try:
+        pending = int(snapshot.get("pending_cleanup_count") or 0)
+    except (TypeError, ValueError):
+        pending = 0
     if pending:
         warnings.append("%d addon(s) desuscrito(s) pendientes de limpiar." % pending)
     if snapshot.get("vision_state") == "off":

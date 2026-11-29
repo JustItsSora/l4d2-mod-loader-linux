@@ -43,9 +43,11 @@ def _cache_dir():
 
 
 def cached_image_path(workshop_id, preview_url):
-    if not preview_url:
+    if not preview_url or not re.fullmatch(r'[0-9]+', str(workshop_id)):
         return None
     ext = os.path.splitext(preview_url.split("?")[0])[1] or ".jpg"
+    if not re.fullmatch(r'\.[A-Za-z0-9]{1,5}', ext):
+        ext = ".jpg"
     key = hashlib.md5(preview_url.encode()).hexdigest()[:10]
     return os.path.join(_cache_dir(), "%s_%s%s" % (workshop_id, key, ext))
 

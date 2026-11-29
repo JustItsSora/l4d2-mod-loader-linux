@@ -46,7 +46,7 @@ if ! command -v distrobox &>/dev/null; then
 fi
 
 # ─── Crear o reusar contenedor ──────────────────────────────────────
-if distrobox list 2>/dev/null | grep -q "$CONTAINER_NAME"; then
+if distrobox list 2>/dev/null | grep -qwF -- "$CONTAINER_NAME"; then
   info "Contenedor '$CONTAINER_NAME' ya existe, se reusará."
 else
   info "Creando contenedor '$CONTAINER_NAME' con Fedora..."
@@ -110,7 +110,7 @@ if ! command -v distrobox &>/dev/null; then
   exit 1
 fi
 
-if ! distrobox list 2>/dev/null | grep -q "$CONTAINER_NAME"; then
+if ! distrobox list 2>/dev/null | grep -qwF -- "$CONTAINER_NAME"; then
   echo "[!] El contenedor '$CONTAINER_NAME' no existe."
   echo "    Ejecuta primero:  ./install-bazzite.sh"
   exit 1
@@ -135,7 +135,7 @@ cat > "$DESKTOP_FILE" << DESKTOP_EOF
 Type=Application
 Name=L4D2 Mod Loader
 Comment=Gestor de addons para Left 4 Dead 2 (Bazzite)
-Exec=$LAUNCHER
+Exec="$LAUNCHER"
 Icon=$SCRIPT_DIR/assets/icons/icono.png
 Terminal=false
 Categories=Game;Utility;
@@ -144,7 +144,7 @@ DESKTOP_EOF
 
 # Validar el .desktop si desktop-file-validate existe
 if command -v desktop-file-validate &>/dev/null; then
-  desktop-file-validate "$DESKTOP_FILE" 2>/dev/null || true
+  desktop-file-validate "$DESKTOP_FILE"
 fi
 # Actualizar la base de datos del menú
 if command -v update-desktop-database &>/dev/null; then

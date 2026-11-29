@@ -149,8 +149,8 @@ def is_applied(l4d2):
     if not l4d2:
         return False
     with installation_lock(l4d2):
-        if _read_optional_bytes(cfg_path(l4d2)) is None:
-            return False
+        if _read_optional_bytes(cfg_path(l4d2)) is not None:
+            return True
         text = _read_text(autoexec_path(l4d2))
         return _remove_managed_block(text) != text
 

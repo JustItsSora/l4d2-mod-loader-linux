@@ -172,8 +172,10 @@ def dialog_row(addon, with_checkbox=False, value=False, check_cb=None,
 
     box = None
     if with_checkbox:
-        box = ft.Checkbox(value=value, active_color=ACCENT,
-                          on_change=lambda e: check_cb(addon, _checkbox_event_value(e)))
+        box = ft.Checkbox(
+            value=value, active_color=ACCENT,
+            on_change=(lambda e: check_cb(addon, _checkbox_event_value(e)))
+            if check_cb else None)
 
     title = ft.Text(addon.get("title") or addon["id"], size=13,
                     weight=ft.FontWeight.W_500, color=TEXT,

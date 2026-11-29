@@ -174,6 +174,24 @@ def backup_current(app_dir, source_dir):
     return backup_dir
 
 
+def _restore_backup(app_dir, backup, source):
+    """Revierte una copia parcial usando la copia de seguridad previa."""
+    _copy_tree(backup, app_dir, skip_names=KEEP_NAMES)
+    for root, dirs, files in os.walk(source):
+        dirs[:] = [name for name in dirs if name not in KEEP_NAMES]
+        relative = os.path.relpath(root, source)
+        target_root = app_dir if relative == "." else os.path.join(app_dir, relative)
+        backup_root = backup if relative == "." else os.path.join(backup, relative)
+        for name in files:
+            if name.endswith(".pyc"):
+                continue
+            if os.path.isfile(os.path.join(backup_root, name)):
+                continue
+            target = os.path.join(target_root, name)
+            if os.path.isfile(target):
+                os.remove(target)
+
+
 def apply_update(archive_path, app_dir):
     """Aplica el zip descargado sobre app_dir. Devuelve un resumen."""
     if not os.path.isfile(archive_path):
@@ -198,10 +216,20 @@ def apply_update(archive_path, app_dir):
                  if os.path.isdir(os.path.join(work, name))]
         source = os.path.join(work, roots[0]) if len(roots) == 1 else work
         backup = backup_current(app_dir, source)
+        if backup is None:
+            raise UpdateError("No se pudo guardar la copia de seguridad; "
+                              "no se actualiza nada.")
         try:
             files = _copy_tree(source, app_dir, skip_names=KEEP_NAMES)
         except OSError as error:
-            raise UpdateError("No se pudieron copiar los archivos: %s" % error)
+            try:
+                _restore_backup(app_dir, backup, source)
+                detail = "Se restauro la version anterior."
+            except OSError as rollback_error:
+                detail = ("No se pudo restaurar la version anterior "
+                          "(%s)." % rollback_error)
+            raise UpdateError("No se pudieron copiar los archivos: %s %s"
+                              % (error, detail))
     return {"files": files, "backup": backup}
 
 

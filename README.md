@@ -10,7 +10,16 @@
 > `steamapps/workshop/content/550`.
 > Ver `NOTICE.md` para el detalle de autoria y licencia.
 
-**Version actual: 1.4.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+**Version actual: 1.5.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+
+## Cambios en 1.5
+
+* La restauración también revierte `addonlist.txt` y conserva los valores originales si algún archivo no se puede escribir.
+* El auto-actualizador exige una copia de seguridad válida antes de reemplazar archivos y revierte una actualización parcial si falla la copia.
+* Un `addon_id_aliases.json` corrupto o un marcador de propiedad ilegible ya no impiden detectar los addons.
+* Se retiran los glows heredados aunque solo quede uno de sus dos artefactos.
+* El cierre de la ventana cancela las tareas en curso y la reiniciación cierra correctamente la instancia anterior.
+* Correcciones en `run-linux.sh` (instalación de pip en distros con PEP 668), rutas con espacios en los `.desktop` y desactivación de UPX en el binario Linux.
 
 Herramienta para gestionar addons de **Left 4 Dead 2** sin mover archivos a mano ni editar `gameinfo.txt` manualmente.
 
@@ -42,7 +51,7 @@ Selecciona tus mods para Versus, activa la configuración y pulsa **JUGAR**.
 * **Restauración segura**: revierte los cambios hechos por el loader y conserva archivos o ediciones externas.
 * **Detección de Workshop**: lee `left4dead2/addons/workshop` y también `steamapps/workshop/content/550`; el watcher detecta cambios sin reiniciar la app.
 * **Bloqueo con juego abierto**: evita modificar archivos mientras Left 4 Dead 2 está ejecutándose.
-* **Auto-actualizador**: al arrancar consulta las releases de GitHub y avisa en la barra lateral cuando hay una version nueva. El boton «Actualizar» descarga el zip de la release, guarda una copia de los archivos actuales en `.backup-previous`, los reemplaza y pide reiniciar. No toca el entorno virtual (`.venv`), la configuracion del usuario ni el juego.
+* **Auto-actualizador**: al arrancar consulta las releases de GitHub y avisa en la barra lateral cuando hay una version nueva. **Solo funciona al ejecutar desde código fuente** (no en el `.exe`/binario compilado, donde el botón abre la release en el navegador): descarga el zip de la release, guarda una copia de los archivos actuales en `.backup-previous`, los reemplaza y pide reiniciar. Si no puede crear la copia o falla la escritura, aborta sin dejar una instalación a medias. No toca el entorno virtual (`.venv`), la configuracion del usuario ni el juego.
 
 ## Compilar para Linux (opcional)
 
@@ -74,7 +83,7 @@ Para usar el `.exe`:
 
 Para correr el código fuente:
 
-* Windows.
+* Windows o Linux (ver la sección [Linux](#linux)).
 * Python 3.10 o superior.
 * Dependencias de `requirements.txt`.
 

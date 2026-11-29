@@ -3,6 +3,7 @@
 # inmutables (Bazzite, Silverblue, Kinoite, Aurora).
 # Crea un venv local en la primera ejecucion.
 set -e
+set -o pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 # ─── Detección de sistema inmutable (Bazzite / Fedora Atomic) ────────
@@ -88,25 +89,31 @@ if [ ! -d .venv ]; then
     fi
     # Instalar pip manualmente en el venv sin ensurepip
     echo "[*] Instalando pip en el entorno virtual..."
-    curl -sSL https://bootstrap.pypa.io/get-pip.py | .venv/bin/python 2>/dev/null \
-      || "$PYTHON" -c "import urllib.request; urllib.request.urlretrieve('https://bootstrap.pypa.io/get-pip.py', '/tmp/get-pip.py')" \
-      && .venv/bin/python /tmp/get-pip.py 2>/dev/null \
-      || {
-        rm -rf .venv
-        echo "[!] No se pudo instalar pip. Instala python3-pip e intenta de nuevo."
-        exit 1
-      }
+    PIP_OK=0
+    if command -v curl >/dev/null 2>&1 \
+        && curl -fsSL https://bootstrap.pypa.io/get-pip.py \
+        | .venv/bin/python 2>/dev/null; then
+      PIP_OK=1
+    elif "$PYTHON" -c "import urllib.request; urllib.request.urlretrieve('https://bootstrap.pypa.io/get-pip.py', '/tmp/get-pip.py')" 2>/dev/null \
+        && .venv/bin/python /tmp/get-pip.py 2>/dev/null; then
+      PIP_OK=1
+    fi
+    if [ "$PIP_OK" -ne 1 ]; then
+      rm -rf .venv
+      echo "[!] No se pudo instalar pip. Instala python3-pip e intenta de nuevo."
+      exit 1
+    fi
   fi
 
   .venv/bin/pip install --upgrade pip 2>&1 | tail -1
-  .venv/bin/pip install "flet[desktop]==0.86.5" 2>&1 | tail -3
+  .venv/bin/pip install -r requirements.txt 2>&1 | tail -3
 fi
 
 # ─── Dependencias del cliente Flet (GTK3, mpv, portapapeles, xdg-open) ──
 have_lib() {
   local ldconfig
   ldconfig="$(command -v ldconfig || echo /sbin/ldconfig)"
-  "$ldconfig" -p 2>/dev/null | grep -q "$1"
+  "$ldconfig" -p 2>/dev/null | grep -qF -- "$1"
 }
 
 missing=""
@@ -170,9 +177,9 @@ if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${GDK_BACKEND:-}" ]; then
 import ctypes, os
 os.environ.setdefault('GDK_BACKEND', 'wayland')
 try:
-    gtk = ctypes.CDLL('libgtk-3.so.0')
-except:
-    pass
+    ctypes.CDLL('libgtk-3.so.0')
+except OSError:
+    raise SystemExit(1)
 " 2>/dev/null; then
     export GDK_BACKEND=x11
   fi

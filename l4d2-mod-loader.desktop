@@ -1,3 +1,6 @@
+# Plantilla de ejemplo. Genera el acceso directo real con ./install-desktop.sh
+# (o ./install-bazzite.sh en distros inmutables): reemplaza /RUTA/A por la ruta
+# de tu copia del repositorio.
 [Desktop Entry]
 Type=Application
 Name=L4D2 Mod Loader

@@ -9,6 +9,7 @@ sys.path.insert(0, ROOT)
 
 import l4d2_core as core
 import l4d2_glows
+import l4d2_workshop
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import legacy_glows
 
@@ -243,7 +244,7 @@ class CoreFileFlowTests(unittest.TestCase):
                 return b"preview-bytes"
 
         url = "https://example.invalid/preview.jpg?version=1"
-        with mock.patch.object(core.urllib.request, "urlopen",
+        with mock.patch.object(l4d2_workshop.urllib.request, "urlopen",
                                return_value=Response()) as urlopen:
             first = core.get_cached_image("12345", url)
             second = core.get_cached_image("12345", url)

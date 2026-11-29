@@ -18,5 +18,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest
+      - name: check shell scripts
+        run: bash -n build-linux.sh run-linux.sh install-bazzite.sh install-desktop.sh
       - name: run tests
         run: python -m pytest -q

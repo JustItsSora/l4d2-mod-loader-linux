@@ -19,7 +19,7 @@ cat > "$DESKTOP_FILE" << EOF
 Type=Application
 Name=L4D2 Mod Loader
 Comment=Gestor de addons para Left 4 Dead 2
-Exec=$EXEC_CMD
+Exec="$EXEC_CMD"
 Icon=$SCRIPT_DIR/assets/icons/icono.png
 Terminal=false
 Categories=Game;Utility;
@@ -29,7 +29,7 @@ EOF
 chmod +x "$DESKTOP_FILE"
 
 if command -v desktop-file-validate &>/dev/null; then
-  desktop-file-validate "$DESKTOP_FILE" 2>/dev/null || true
+  desktop-file-validate "$DESKTOP_FILE"
 fi
 if command -v update-desktop-database &>/dev/null; then
   update-desktop-database "$DESKTOP_DIR" 2>/dev/null || true

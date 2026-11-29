@@ -1,5 +1,4 @@
 import os, shutil, re, json, hashlib, stat, tempfile
-import urllib.request
 from l4d2_platform import addon_separator
 from l4d2_locking import locked_installation, resource_lock
 from l4d2_migrations import migrate_legacy_addons
@@ -17,7 +16,7 @@ from l4d2_game import (
     workshop_content_dirs,
     workshop_detected,
 )
-from l4d2_addonlist import disable_workshop, restore_entries
+from l4d2_addonlist import disable_workshop, pending_changes, restore_entries
 from l4d2_metadata import (
     CATEGORY_KEYWORDS,
     _REQUIRES_RE,
@@ -166,9 +165,9 @@ def _marker_record(l4d2, addon_id):
     if not _plain_path(marker):
         raise OSError('Marca de propiedad enlazada; se cancela la operacion.')
     try:
-        with open(marker, encoding='utf-8') as file:
+        with open(marker, encoding='utf-8', errors='replace') as file:
             text = file.read(16385)
-    except FileNotFoundError:
+    except (FileNotFoundError, OSError, ValueError):
         return None
     if len(text) > 16384:
         return None
@@ -197,7 +196,16 @@ def _managed_records(l4d2, data=None):
         raise OSError('La carpeta mods es un enlace; se conserva.')
     names = set(raw)
     if os.path.isdir(root):
-        names.update(os.listdir(root))
+        try:
+            names.update(os.listdir(root))
+        except OSError:
+            for aid in names:
+                if not _valid_addon_id(aid):
+                    continue
+                record = dict(raw[aid]) if isinstance(raw.get(aid), dict) else {}
+                record['_unverified'] = True
+                records[aid] = record
+            return records
     for aid in names:
         if not _valid_addon_id(aid):
             continue
@@ -257,6 +265,15 @@ def _valid_addon_id(addon_id):
             and not re.fullmatch(r'(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?', addon_id, re.I))
 
 
+def _game_running_safe(log=print):
+    """Modo seguro: si no se puede comprobar el estado, no se toca el juego."""
+    try:
+        return l4d2_running()
+    except GameStatusError as ex:
+        log("[!] No se pudo comprobar si L4D2 esta abierto; no se modifica: %s" % ex)
+        return True
+
+
 def _ensure_gameinfo_backup(l4d2, gameinfo, log=print):
     entry = _restore_state(l4d2)
     dest = _gameinfo_backup_path(l4d2)
@@ -294,16 +311,18 @@ def _ensure_gameinfo_backup(l4d2, gameinfo, log=print):
 
 def _strip_managed_gameinfo(data, addon_ids):
     records = addon_ids if isinstance(addon_ids, dict) else {aid: {} for aid in addon_ids}
-    ids = set(records)
-    if not ids:
+    lookup = {str(key).casefold(): (value if isinstance(value, dict) else {})
+              for key, value in records.items()}
+    if not lookup:
         return data
     kept = []
     for line in data.splitlines(keepends=True):
         decoded = line.decode("utf-8", "ignore").strip()
         match = re.match(r'Game\s+mods[\\/]([^\s\r\n]+)', decoded)
         aid = match.group(1) if match else None
-        if (aid not in ids or
-                (records[aid].get('tagged_entry') and '// L4D2ModLoader' not in decoded)):
+        record = lookup.get(aid.casefold()) if aid else None
+        if (record is None or
+                (record.get('tagged_entry') and '// L4D2ModLoader' not in decoded)):
             kept.append(line)
     return b"".join(kept)
 
@@ -447,7 +466,7 @@ def cleanup_orphans(l4d2, log=print):
     gi = os.path.join(l4d2, "left4dead2", "gameinfo.txt")
     if not os.path.isfile(gi):
         return []
-    if l4d2_running():
+    if _game_running_safe(log):
         log("[!] Left 4 Dead 2 esta abierto. Cierra el juego antes de limpiar.")
         return []
     records = _managed_records(l4d2)
@@ -473,7 +492,7 @@ def cleanup_orphans(l4d2, log=print):
 
 @locked_installation
 def restore(l4d2, log=print):
-    if l4d2_running():
+    if _game_running_safe(log):
         log("[!] Left 4 Dead 2 esta abierto. Cierra el juego antes de restaurar.")
         return False
 
@@ -575,6 +594,17 @@ def restore(l4d2, log=print):
     else:
         log("[*] No habia carpetas gestionadas por el loader para borrar.")
 
+    if pending_changes(l4d2):
+        try:
+            if not restore_entries(l4d2, log):
+                log("[!] No se pudo restaurar addonlist.txt; "
+                    "las entradas del Workshop quedan pendientes.")
+                return False
+            log("[*] addonlist.txt restaurado a su estado original.")
+        except OSError as ex:
+            log("[!] No se pudo restaurar addonlist.txt: %s" % ex)
+            return False
+
     mods_root = os.path.join(l4d2, "mods")
     if entry.get("mods_root_existed") is False and os.path.isdir(mods_root):
         try:
@@ -662,7 +692,7 @@ def enable(l4d2, selected, log=print):
     if not os.path.isfile(gi):
         log("[!] No se encontro gameinfo.txt en " + gi)
         return False
-    if l4d2_running():
+    if _game_running_safe(log):
         log("[!] Left 4 Dead 2 esta abierto. Cierra el juego antes de habilitar addons.")
         return False
     _ensure_writable(gi, log)
@@ -752,7 +782,7 @@ def disable(l4d2, ids, log=print):
         return False
     if not ids:
         return False
-    if l4d2_running():
+    if _game_running_safe(log):
         log("[!] Left 4 Dead 2 esta abierto. Cierra el juego antes de quitar addons.")
         return False
     if set(migrate_legacy_addons(l4d2, log)) & set(ids):
@@ -793,7 +823,7 @@ def apply_modpack(l4d2, selected, log=print):
     Entradas de gameinfo.txt que no son del loader no se tocan. No se agregan
     dependencias automaticas: un modpack son exactamente sus mods.
     """
-    if l4d2_running():
+    if _game_running_safe(log):
         log("[!] Left 4 Dead 2 esta abierto. Cierra el juego antes de aplicar el modpack.")
         return False
     target = {}
@@ -832,7 +862,7 @@ def apply_pack(l4d2, pack, members, log=print):
     (copias del loader y addonlist.txt) para no montar el mismo contenido dos
     veces.
     """
-    if l4d2_running():
+    if _game_running_safe(log):
         log("[!] Left 4 Dead 2 esta abierto. Cierra el juego antes de aplicar el modpack.")
         return False
     if not isinstance(pack, dict) or not _valid_addon_id(pack.get('id')):
@@ -885,7 +915,7 @@ def vision_state(l4d2):
 
 @locked_installation
 def disable_infected_vision(l4d2, log=print):
-    if l4d2_running():
+    if _game_running_safe(log):
         log("[!] Left 4 Dead 2 esta abierto. Cierra el juego antes de tocar la vision.")
         return False
     d = _vision_dir(l4d2)
@@ -924,7 +954,7 @@ def disable_infected_vision(l4d2, log=print):
 
 @locked_installation
 def restore_infected_vision(l4d2, log=print):
-    if l4d2_running():
+    if _game_running_safe(log):
         log("[!] Left 4 Dead 2 esta abierto. Cierra el juego antes de tocar la vision.")
         return False
     d = _vision_dir(l4d2)

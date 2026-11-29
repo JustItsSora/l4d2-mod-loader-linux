@@ -366,7 +366,6 @@ _LINUX_PROC_NAMES = {'left4dead2', 'hl2_linux', 'left4dead2_linux', 'left4dead2.
 
 
 def _l4d2_running_linux():
-    found = False
     try:
         entries = os.listdir('/proc')
     except OSError as ex:
@@ -388,7 +387,7 @@ def _l4d2_running_linux():
             continue  # El proceso termino o no es visible.
         except OSError:
             continue
-    return found
+    return False
 
 
 def l4d2_running():

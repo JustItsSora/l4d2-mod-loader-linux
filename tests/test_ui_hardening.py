@@ -699,6 +699,38 @@ class UIHardeningTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("ultima version" in message for message in messages))
 
 
+    async def test_window_close_is_intercepted_and_cleans_up(self):
+        page = FakePage(web=False)
+        page.window.destroy = mock.AsyncMock()
+        ui = self.start(page)
+        self.assertTrue(getattr(page.window, "prevent_close", False))
+        ui["window_event"](SimpleNamespace(type=ft.WindowEventType.CLOSE))
+        await page.run_named("close_window")
+        self.assertTrue(ui["state"]["_closing"])
+        page.window.destroy.assert_awaited_once()
+
+    async def test_restart_closes_previous_window_with_destroy(self):
+        page = FakePage(web=False)
+        page.window.destroy = mock.AsyncMock()
+        ui = self.start(page)
+        with mock.patch.object(app.l4d2_updater, "restart", return_value=True), \
+                mock.patch.object(app.asyncio, "sleep", new=mock.AsyncMock()):
+            ui["restart_app"]()
+            for task in list(page.tasks):
+                fn, args, future, kwargs = task
+                if fn.__name__ != "_t":
+                    continue
+                try:
+                    await fn(*args, **kwargs)
+                finally:
+                    if not future.done():
+                        future.set_result(None)
+                    if task in page.tasks:
+                        page.tasks.remove(task)
+            await page.run_named("close_window")
+        page.window.destroy.assert_awaited_once()
+        self.assertTrue(ui["state"]["_closing"])
+
 
 class ClipboardAndRequirementsTests(unittest.TestCase):
     def test_flet_clipboard_is_awaited(self):

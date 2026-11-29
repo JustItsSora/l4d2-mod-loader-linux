@@ -55,6 +55,7 @@ def create_initial_state(cfg_path):
         "_search_generation": 0,
         "_resize_task": None,
         "_watch_task": None,
+        "_health_snapshot": None,
         "_load_progress": None,
         "fetching": False,
     }
