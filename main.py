@@ -11,7 +11,9 @@ import l4d2_detail_panel
 import l4d2_diagnostics as diagnostics
 import l4d2_glows
 import l4d2_sidebar
+import l4d2_sprays
 import l4d2_state
+import l4d2_tools
 import l4d2_ui as ui
 import l4d2_updater
 from l4d2_platform import data_base, open_target
@@ -1594,6 +1596,8 @@ def main(page: ft.Page):
             on_tiktok=open_tiktok,
             tiktok_url=TIKTOK_URL,
             on_check_update=check_update,
+            on_sprays=lambda e: track_task(page.run_task(open_spray_dialog, e)),
+            on_tools=lambda e: track_task(page.run_task(open_tools_dialog, e)),
         )
 
     sidebar_holder = ft.Container(content=build_sidebar(), padding=18,
@@ -2221,6 +2225,199 @@ def main(page: ft.Page):
                    "err")
             return False
         return True
+
+    spray_picker = ft.FilePicker()
+    try:
+        page.services.append(spray_picker)
+    except Exception:
+        pass
+
+    async def open_spray_dialog(e=None):
+        selected = {"path": None}
+        name_field = ft.TextField(label="Nombre", width=360, hint_text="mi_spray")
+        text_field = ft.TextField(label="Texto del spray", width=360)
+        remove_bg = ft.Checkbox(label="Quitar fondo", value=False)
+        frame_cb = ft.Checkbox(label="Marco", value=False)
+        source_text = ft.Text("Ninguna imagen seleccionada", size=12, color=TEXT_DIM)
+        saved_column = ft.Column([], spacing=2)
+
+        def refresh_saved():
+            saved_column.controls.clear()
+            for spray in l4d2_sprays.list_sprays():
+                saved_column.controls.append(ft.TextButton(
+                    spray["name"],
+                    on_click=lambda ev, name=spray["name"]: track_task(
+                        page.run_task(equip_spray, name))))
+            try:
+                saved_column.update()
+            except Exception:
+                pass
+
+        async def pick_image(ev=None):
+            try:
+                result = spray_picker.pick_files(
+                    allow_multiple=False,
+                    file_type=ft.FilePickerFileType.IMAGE,
+                    dialog_title="Elige una imagen para el spray")
+                files = await result if hasattr(result, "__await__") else result
+            except Exception as ex:
+                dbg("spray picker ERR %r" % ex)
+                notify("No se pudo abrir el selector de imagen.", "err")
+                return
+            if not files:
+                return
+            selected["path"] = getattr(files[0], "path", None)
+            if not selected["path"]:
+                return
+            source_text.value = os.path.basename(selected["path"])
+            if not name_field.value:
+                name_field.value = os.path.splitext(source_text.value)[0]
+            try:
+                source_text.update()
+                name_field.update()
+            except Exception:
+                pass
+
+        async def create_spray(ev=None):
+            if not selected["path"]:
+                notify("Elige una imagen primero.", "warn")
+                return
+            if not await require_game_closed():
+                return
+            try:
+                await asyncio.to_thread(
+                    l4d2_sprays.create_spray, selected["path"], name_field.value,
+                    remove_bg.value, text_field.value, frame_cb.value)
+            except Exception as ex:
+                notify("No se pudo crear el spray: %s" % ex, "err")
+                return
+            refresh_saved()
+            notify("Spray guardado en Mis sprays.", "ok")
+
+        async def equip_spray(name):
+            if not state["l4d2"]:
+                notify("No se encontró L4D2.", "warn")
+                return
+            if not await require_game_closed():
+                return
+            ok = await asyncio.to_thread(
+                l4d2_sprays.install_spray, state["l4d2"], name, debug_log)
+            notify("Spray equipado en el juego." if ok
+                   else "No se pudo equipar el spray.", "ok" if ok else "err")
+
+        async def remove_spray(ev=None):
+            if not state["l4d2"]:
+                notify("No se encontró L4D2.", "warn")
+                return
+            ok = await asyncio.to_thread(
+                l4d2_sprays.uninstall_spray, state["l4d2"], debug_log)
+            notify("Spray quitado del juego." if ok
+                   else "No se pudo quitar el spray.", "ok" if ok else "err")
+
+        content = ft.Column([
+            ft.Text("Crea un spray de 256x256 y equípalo en L4D2.",
+                    size=13, color=TEXT_DIM),
+            ft.Row([ft.FilledButton(
+                "Elegir imagen",
+                on_click=lambda e: track_task(page.run_task(pick_image, e))),
+                    source_text], spacing=12),
+            name_field,
+            text_field,
+            ft.Row([remove_bg, frame_cb], spacing=18),
+            ft.Row([ft.FilledButton(
+                "Crear y guardar",
+                on_click=lambda e: track_task(page.run_task(create_spray, e))),
+                    ft.TextButton("Equipar seleccionado",
+                                  on_click=lambda ev: track_task(page.run_task(
+                                      equip_spray, name_field.value))),
+                    ft.TextButton("Quitar del juego", on_click=lambda e: track_task(
+                        page.run_task(remove_spray, e)))],
+                   spacing=8, wrap=True),
+            ft.Text("Mis sprays", size=13, weight=ft.FontWeight.W_700,
+                    color=TEXT),
+            saved_column,
+        ], spacing=10, tight=True)
+        dlg = ft.AlertDialog(
+            content=content, modal=True, bgcolor=SURFACE_2,
+            content_padding=18,
+            actions=[ft.TextButton("Cerrar", on_click=lambda ev: close_dlg(dlg))],
+        )
+        refresh_saved()
+        show_dlg(dlg)
+
+    async def open_tools_dialog(e=None):
+        color_field = ft.TextField(label="Color de mira (R G B)", value="255 255 255",
+                                   width=220)
+        thickness = ft.TextField(label="Grosor", value="1", width=110)
+        alpha = ft.TextField(label="Opacidad", value="255", width=110)
+        glow_preset = ft.Dropdown(
+            label="Glows",
+            value="default",
+            options=[ft.dropdown.Option("default", "Por defecto"),
+                     ft.dropdown.Option("green", "Verde"),
+                     ft.dropdown.Option("red", "Rojo"),
+                     ft.dropdown.Option("off", "Apagados")],
+            width=220)
+        binds_field = ft.TextField(
+            label="Binds (una por línea)", multiline=True, min_lines=3,
+            value='bind "t" "impulse 201"', width=420)
+
+        async def apply_tools(ev=None):
+            if not state["l4d2"]:
+                notify("No se encontró L4D2.", "warn")
+                return
+            if not await require_game_closed():
+                return
+            try:
+                rgb = tuple(int(part) for part in color_field.value.split())
+                if len(rgb) != 3 or any(value < 0 or value > 255 for value in rgb):
+                    raise ValueError("Color invalido")
+                settings = l4d2_tools.crosshair_settings(
+                    rgb, int(alpha.value or 255), int(thickness.value or 1))
+                settings.update(l4d2_tools.glow_settings(
+                    glow_preset.value != "off",
+                    'default' if glow_preset.value == 'off' else glow_preset.value))
+                ok = await asyncio.to_thread(
+                    l4d2_tools.set_values, state["l4d2"], settings, debug_log)
+                if ok:
+                    binds = [line.strip() for line in binds_field.value.splitlines()]
+                    ok = await asyncio.to_thread(
+                        l4d2_tools.set_binds, state["l4d2"], binds, debug_log)
+            except Exception as ex:
+                notify("No se pudo aplicar: %s" % ex, "err")
+                return
+            notify("Mira, glows y binds aplicados." if ok
+                   else "No se pudieron aplicar las herramientas.",
+                   "ok" if ok else "err")
+
+        async def restore_tools(ev=None):
+            if not state["l4d2"]:
+                notify("No se encontró L4D2.", "warn")
+                return
+            ok = await asyncio.to_thread(
+                l4d2_tools.restore, state["l4d2"], debug_log)
+            notify("autoexec.cfg restaurado." if ok
+                   else "No se pudo restaurar autoexec.cfg.", "ok" if ok else "err")
+
+        content = ft.Column([
+            ft.Text("Cambia la mira, los glows y los binds sin borrar tus "
+                    "comandos del autoexec.", size=13, color=TEXT_DIM),
+            ft.Row([color_field, thickness, alpha], spacing=8, wrap=True),
+            glow_preset,
+            binds_field,
+            ft.Row([ft.FilledButton(
+                "Aplicar",
+                on_click=lambda e: track_task(page.run_task(apply_tools, e))),
+                    ft.TextButton("Restaurar autoexec", on_click=lambda e: track_task(
+                        page.run_task(restore_tools, e)))],
+                   spacing=8),
+        ], spacing=10, tight=True)
+        dlg = ft.AlertDialog(
+            content=content, modal=True, bgcolor=SURFACE_2,
+            content_padding=18,
+            actions=[ft.TextButton("Cerrar", on_click=lambda ev: close_dlg(dlg))],
+        )
+        show_dlg(dlg)
 
     async def sync_active_state(game, generation):
         try:

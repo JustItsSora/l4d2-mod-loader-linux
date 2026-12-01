@@ -10,7 +10,16 @@
 > `steamapps/workshop/content/550`.
 > Ver `NOTICE.md` para el detalle de autoria y licencia.
 
-**Version actual: 1.5.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+**Version actual: 2.0.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+
+## Novedades de 2.0: funciones de EITOX en Linux
+
+Esta versión reimplementa de forma libre las funciones documentadas de **EITOX 0.6.0-beta.1** (un proyecto de código privado) dentro del loader:
+
+* **Sprays**: crea un spray de 256x256 desde una imagen, con opción de quitar el fondo, añadir texto y marco. Se guardan en `~/.local/share/L4D2ModLoader/sprays` y «Equipar» genera el `.vtf`/`.vmt` en `materials/vgui/logos/custom` y escribe `cl_logofile` en un bloque gestionado de `autoexec.cfg`. Requiere el juego cerrado; el VTF nunca supera los 512 KB que exige L4D2.
+* **Mira, glows y binds**: ajusta color/grosor/opacidad de la mira, presets de glows y líneas `bind "t" "impulse 201"` desde un bloque gestionado. El resto de tu `autoexec.cfg` se conserva y «Restaurar autoexec» lo devuelve byte a byte.
+* **CLI compatible**: `python eitox_cli.py detect | diagnose | library | versus`, con `versus --activate-enabled`, `--activate-compatible` y `--deactivate`.
+* **Dependencia nueva**: `Pillow` para procesar imágenes; incluida en `requirements.txt` y en el ejecutable.
 
 ## Cambios en 1.5
 
@@ -51,6 +60,8 @@ Selecciona tus mods para Versus, activa la configuración y pulsa **JUGAR**.
 * **Restauración segura**: revierte los cambios hechos por el loader y conserva archivos o ediciones externas.
 * **Detección de Workshop**: lee `left4dead2/addons/workshop` y también `steamapps/workshop/content/550`; el watcher detecta cambios sin reiniciar la app.
 * **Bloqueo con juego abierto**: evita modificar archivos mientras Left 4 Dead 2 está ejecutándose.
+* **Sprays y herramientas EITOX**: crea y equipa sprays, y ajusta mira, glows y binds sin perder tus comandos (ver sección 2.0).
+* **CLI**: utilidades de línea de comandos para detectar el juego, diagnosticar, listar mods y gestionar la carga Versus.
 * **Auto-actualizador**: al arrancar consulta las releases de GitHub y avisa en la barra lateral cuando hay una version nueva. **Solo funciona al ejecutar desde código fuente** (no en el `.exe`/binario compilado, donde el botón abre la release en el navegador): descarga el zip de la release, guarda una copia de los archivos actuales en `.backup-previous`, los reemplaza y pide reiniciar. Si no puede crear la copia o falla la escritura, aborta sin dejar una instalación a medias. No toca el entorno virtual (`.venv`), la configuracion del usuario ni el juego.
 
 ## Compilar para Linux (opcional)

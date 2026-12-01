@@ -191,7 +191,7 @@ def _action(text, color, icon, on_click, subtle=False, badge=None):
 def build_sidebar(state, health_snapshot, icon_path, on_play, on_nav,
                   on_diagnostic, on_restore_last, on_restore_original,
                   on_toggle_vision, on_tiktok, tiktok_url,
-                  on_check_update=None):
+                  on_check_update=None, on_sprays=None, on_tools=None):
     update_info = state.get("update_info") or {}
     update_version = update_info.get("version")
     logo = ft.Container(
@@ -254,6 +254,10 @@ def build_sidebar(state, health_snapshot, icon_path, on_play, on_nav,
             ft.Container(height=8),
             ft.Divider(color=BORDER, height=1),
             _section("HERRAMIENTAS"),
+            *([_action("Sprays", TEXT, getattr(
+                ft.Icons, "BRUSH", ft.Icons.IMAGE), on_sprays, subtle=True)] if on_sprays else []),
+            *([_action("Mira, glows y binds", TEXT, getattr(
+                ft.Icons, "BUILD", ft.Icons.SETTINGS), on_tools, subtle=True)] if on_tools else []),
             _action("Diagnóstico", TEXT, getattr(
                 ft.Icons, "FACT_CHECK_OUTLINED", ft.Icons.INFO_OUTLINE),
                 on_diagnostic, subtle=True),
