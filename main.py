@@ -10,6 +10,7 @@ import l4d2_core as core
 import l4d2_detail_panel
 import l4d2_diagnostics as diagnostics
 import l4d2_glows
+import l4d2_menu
 import l4d2_sidebar
 import l4d2_sprays
 import l4d2_state
@@ -1598,6 +1599,7 @@ def main(page: ft.Page):
             on_check_update=check_update,
             on_sprays=lambda e: track_task(page.run_task(open_spray_dialog, e)),
             on_tools=lambda e: track_task(page.run_task(open_tools_dialog, e)),
+            on_menu=lambda e: track_task(page.run_task(open_menu_dialog, e)),
         )
 
     sidebar_holder = ft.Container(content=build_sidebar(), padding=18,
@@ -2417,6 +2419,102 @@ def main(page: ft.Page):
             content_padding=18,
             actions=[ft.TextButton("Cerrar", on_click=lambda ev: close_dlg(dlg))],
         )
+        show_dlg(dlg)
+
+    menu_picker = ft.FilePicker()
+    try:
+        page.services.append(menu_picker)
+    except Exception:
+        pass
+
+    async def open_menu_dialog(e=None):
+        images = []
+        selected_text = ft.Text("Ninguna imagen seleccionada", size=12,
+                                color=TEXT_DIM)
+        status_text = ft.Text("", size=12, color=TEXT_DIM)
+
+        def refresh():
+            if not state["l4d2"]:
+                status_text.value = "No se detectó Left 4 Dead 2."
+            else:
+                info = l4d2_menu.status(state["l4d2"])
+                status_text.value = (
+                    "Fondo instalado: %d imagen(es), %d vídeo(s) apartado(s)."
+                    % (len(info['images']), info['videos_hidden'])
+                    if info['installed'] else
+                    "Fondo original: 5 vídeos del menú activos.")
+            try:
+                status_text.update()
+            except Exception:
+                pass
+
+        async def pick_images(ev=None):
+            try:
+                result = menu_picker.pick_files(
+                    allow_multiple=True,
+                    file_type=ft.FilePickerFileType.IMAGE,
+                    dialog_title="Elige hasta 5 imágenes para el menú")
+                files = await result if hasattr(result, "__await__") else result
+            except Exception as ex:
+                dbg("menu picker ERR %r" % ex)
+                notify("No se pudo abrir el selector de imágenes.", "err")
+                return
+            if not files:
+                return
+            images[:] = [getattr(item, 'path', '') for item in files[:5]
+                         if getattr(item, 'path', '')]
+            selected_text.value = '%d imagen(es) seleccionada(s)' % len(images)
+            try:
+                selected_text.update()
+            except Exception:
+                pass
+
+        async def install_menu(ev=None):
+            if not state["l4d2"]:
+                notify("No se encontró L4D2.", "warn")
+                return
+            if not images:
+                notify("Elige al menos una imagen.", "warn")
+                return
+            if not await require_game_closed():
+                return
+            ok = await asyncio.to_thread(
+                l4d2_menu.install_backgrounds, state["l4d2"], images, debug_log)
+            refresh()
+            notify("Fondo del menú instalado. Reinicia L4D2 para verlo." if ok
+                   else "No se pudo instalar el fondo.", "ok" if ok else "err")
+
+        async def restore_menu(ev=None):
+            if not state["l4d2"]:
+                notify("No se encontró L4D2.", "warn")
+                return
+            ok = await asyncio.to_thread(
+                l4d2_menu.restore, state["l4d2"], debug_log)
+            refresh()
+            notify("Fondo original restaurado. Reinicia L4D2." if ok
+                   else "No se pudo restaurar el fondo.", "ok" if ok else "err")
+
+        content = ft.Column([
+            ft.Text("Pon tus imágenes en el menú de L4D2. Se apartan los "
+                    "vídeos originales y se pueden restaurar.", size=13,
+                    color=TEXT_DIM),
+            ft.Row([ft.FilledButton(
+                "Elegir imágenes",
+                on_click=lambda e: track_task(page.run_task(pick_images, e))),
+                selected_text], spacing=12),
+            status_text,
+            ft.Row([ft.FilledButton(
+                "Instalar fondo",
+                on_click=lambda e: track_task(page.run_task(install_menu, e))),
+                    ft.TextButton("Restaurar original", on_click=lambda e: track_task(
+                        page.run_task(restore_menu, e)))], spacing=8),
+        ], spacing=12, tight=True)
+        dlg = ft.AlertDialog(
+            content=content, modal=True, bgcolor=SURFACE_2,
+            content_padding=18,
+            actions=[ft.TextButton("Cerrar", on_click=lambda ev: close_dlg(dlg))],
+        )
+        refresh()
         show_dlg(dlg)
 
     async def sync_active_state(game, generation):

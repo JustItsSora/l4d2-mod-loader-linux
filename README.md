@@ -10,7 +10,12 @@
 > `steamapps/workshop/content/550`.
 > Ver `NOTICE.md` para el detalle de autoria y licencia.
 
-**Version actual: 2.0.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+**Version actual: 2.1.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+
+## Novedades de 2.1: fondo del menú
+
+* **Fondo del menú**: elige hasta 5 imágenes y pulsa «Instalar fondo». El loader genera los `materials/console/background0X.vtf` (normal y widescreen, 1024x1024 y 1024x512) y aparta los vídeos `media/l4d2_background0X.bik` originales a una copia de seguridad. «Restaurar original» devuelve los vídeos y borra solo los archivos creados por el loader. Requiere L4D2 cerrado y reiniciar el juego para ver el cambio.
+* Se conservan todas las funciones de la 2.0 (sprays, mira/glows/binds y CLI).
 
 ## Novedades de 2.0: funciones de EITOX en Linux
 
@@ -60,7 +65,7 @@ Selecciona tus mods para Versus, activa la configuración y pulsa **JUGAR**.
 * **Restauración segura**: revierte los cambios hechos por el loader y conserva archivos o ediciones externas.
 * **Detección de Workshop**: lee `left4dead2/addons/workshop` y también `steamapps/workshop/content/550`; el watcher detecta cambios sin reiniciar la app.
 * **Bloqueo con juego abierto**: evita modificar archivos mientras Left 4 Dead 2 está ejecutándose.
-* **Sprays y herramientas EITOX**: crea y equipa sprays, y ajusta mira, glows y binds sin perder tus comandos (ver sección 2.0).
+* **Sprays, fondo del menú y herramientas EITOX**: crea y equipa sprays, cambia el fondo del menú y ajusta mira, glows y binds sin perder tus comandos (ver secciones 2.0 y 2.1).
 * **CLI**: utilidades de línea de comandos para detectar el juego, diagnosticar, listar mods y gestionar la carga Versus.
 * **Auto-actualizador**: al arrancar consulta las releases de GitHub y avisa en la barra lateral cuando hay una version nueva. **Solo funciona al ejecutar desde código fuente** (no en el `.exe`/binario compilado, donde el botón abre la release en el navegador): descarga el zip de la release, guarda una copia de los archivos actuales en `.backup-previous`, los reemplaza y pide reiniciar. Si no puede crear la copia o falla la escritura, aborta sin dejar una instalación a medias. No toca el entorno virtual (`.venv`), la configuracion del usuario ni el juego.
 

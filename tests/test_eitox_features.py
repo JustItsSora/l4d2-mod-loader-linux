@@ -11,6 +11,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import eitox_cli
+import l4d2_menu as menu
 import l4d2_sprays as sprays
 import l4d2_tools as tools
 from l4d2_game import GameStatusError
@@ -104,6 +105,62 @@ class ToolsTests(Fixture):
         with mock.patch('l4d2_tools.l4d2_running', side_effect=GameStatusError('sin /proc')):
             self.assertFalse(tools.set_binds(self.game, ['bind "t" "impulse 201"'], self.log))
         self.assertEqual(open(self.autoexec, 'rb').read(), before)
+
+
+class MenuTests(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.media = os.path.join(self.game, 'media')
+        os.makedirs(self.media, exist_ok=True)
+        self.console = os.path.join(self.game, 'materials', 'console')
+        for slot in menu.SLOTS:
+            with open(os.path.join(self.media,
+                                   'l4d2_background%s.bik' % slot), 'wb') as file:
+                file.write(b'fake bik')
+        patcher = mock.patch('l4d2_menu.l4d2_running', return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def images(self):
+        paths = []
+        for index in range(2):
+            path = os.path.join(self.game, 'menu%d.png' % index)
+            Image.new('RGB', (800, 450), (20 + index * 80, 40, 120)).save(path)
+            paths.append(path)
+        return paths
+
+    def test_install_uses_vtf_and_hides_videos(self):
+        self.assertTrue(menu.install_backgrounds(
+            self.game, self.images(), self.log))
+        for slot in menu.SLOTS:
+            for suffix in ('', '_widescreen'):
+                base = 'background%s%s' % (slot, suffix)
+                self.assertTrue(os.path.isfile(
+                    os.path.join(self.console, base + '.vtf')))
+                self.assertTrue(os.path.isfile(
+                    os.path.join(self.console, base + '.vmt')))
+            self.assertFalse(os.path.exists(os.path.join(
+                self.media, 'l4d2_background%s.bik' % slot)))
+        info = menu.status(self.game)
+        self.assertTrue(info['installed'])
+        self.assertEqual(info['videos_hidden'], 5)
+
+    def test_restore_brings_videos_back(self):
+        menu.install_backgrounds(self.game, self.images(), self.log)
+        self.assertTrue(menu.restore(self.game, self.log))
+        for slot in menu.SLOTS:
+            self.assertTrue(os.path.isfile(os.path.join(
+                self.media, 'l4d2_background%s.bik' % slot)))
+            self.assertFalse(os.path.exists(os.path.join(
+                self.console, 'background%s.vtf' % slot)))
+        self.assertFalse(menu.status(self.game)['installed'])
+
+    def test_game_status_error_does_not_modify(self):
+        before = sorted(os.listdir(self.media))
+        with mock.patch('l4d2_menu.l4d2_running', side_effect=GameStatusError('sin /proc')):
+            self.assertFalse(menu.install_backgrounds(
+                self.game, self.images(), self.log))
+        self.assertEqual(sorted(os.listdir(self.media)), before)
 
 
 class CliTests(unittest.TestCase):

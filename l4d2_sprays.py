@@ -145,25 +145,25 @@ def _mips(image):
     return mips
 
 
-def write_vtf(path, image):
-    if image.size != (SPRAY_SIZE, SPRAY_SIZE):
-        raise ValueError('El VTF del spray debe ser de 256x256.')
+def write_vtf(path, image, max_bytes=None):
+    width, height = image.size
+    if width <= 0 or height <= 0 or width & (width - 1) or height & (height - 1):
+        raise ValueError('El VTF requiere dimensiones potencia de dos.')
     mips = _mips(image)
     sample = image.convert('RGB').resize((16, 16), Image.BOX).tobytes()
     reflectivity = tuple(sum(sample[channel::3]) / (256.0 * 255.0)
                          for channel in range(3))
     header = struct.pack(
         '<4s2IIHHIHH4x3f4xfIBIBBH',
-        b'VTF\0', 7, 2, 80, SPRAY_SIZE, SPRAY_SIZE, 0x2000, 1, 0,
+        b'VTF\0', 7, 2, 80, width, height, 0x2000, 1, 0,
         *reflectivity, 1.0, 12, len(mips), 0xFFFFFFFF, 0, 0, 1)
     header = header.ljust(80, b'\0')
     chunks = [header]
     for mip in reversed(mips):
-        pixels = mip.tobytes('raw', 'BGRA')
-        chunks.append(pixels)
+        chunks.append(mip.tobytes('raw', 'BGRA'))
     data = b''.join(chunks)
-    if len(data) > MAX_SPRAY_BYTES:
-        raise ValueError('El VTF supera 512 KB y el juego no lo mostraria.')
+    if max_bytes and len(data) > max_bytes:
+        raise ValueError('El VTF supera el tamano permitido (%d bytes).' % max_bytes)
     _atomic_write_bytes(path, data)
     return len(data)
 
@@ -191,7 +191,7 @@ def install_spray(l4d2, name, log=print):
         vmt_path = os.path.join(custom_dir(l4d2), safe + '.vmt')
         os.makedirs(os.path.dirname(vtf_path), exist_ok=True)
         try:
-            size = write_vtf(vtf_path, image)
+            size = write_vtf(vtf_path, image, max_bytes=MAX_SPRAY_BYTES)
         except (OSError, ValueError) as ex:
             log('[!] No se pudo crear el VTF: %s' % ex)
             return False
