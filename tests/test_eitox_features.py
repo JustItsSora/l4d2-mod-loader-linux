@@ -81,6 +81,42 @@ class SprayTests(Fixture):
         self.assertNotIn('cl_logofile', tools.read_values(self.game))
 
 
+class SprayFormatTests(Fixture):
+    def test_vtf_source_is_copied_and_installed_unchanged(self):
+        original = os.path.join(self.game, 'rei.vtf')
+        Image.new('RGBA', (256, 256), (30, 60, 90, 255)).save(
+            os.path.join(self.game, 'base.png'))
+        sprays.write_vtf(original, Image.open(os.path.join(self.game, 'base.png')))
+        with open(original, 'rb') as file:
+            data = file.read()
+        saved = sprays.create_spray(original, 'rei')
+        self.assertTrue(saved.endswith('rei.vtf'))
+        self.assertTrue(sprays.install_spray(self.game, 'rei', self.log))
+        with open(os.path.join(sprays.custom_dir(self.game), 'rei.vtf'), 'rb') as file:
+            self.assertEqual(file.read(), data)
+        self.assertEqual([item['name'] for item in sprays.list_sprays()], ['rei'])
+
+    def test_invalid_vtf_is_rejected(self):
+        bad = os.path.join(self.game, 'bad.vtf')
+        with open(bad, 'wb') as file:
+            file.write(b'no soy vtf' * 100)
+        with self.assertRaises(ValueError):
+            sprays.create_spray(bad, 'bad')
+
+    def test_gif_creates_animated_vtf(self):
+        path = os.path.join(self.game, 'anim.gif')
+        frames = [Image.new('RGBA', (200, 100), color)
+                  for color in ((255, 0, 0, 255), (0, 255, 0, 255))]
+        frames[0].save(path, save_all=True, append_images=frames[1:],
+                       duration=200, loop=0)
+        saved = sprays.create_spray(path, 'anim')
+        with open(saved, 'rb') as file:
+            header = file.read(80)
+        self.assertEqual(header[:4], b'VTF\0')
+        self.assertEqual(struct.unpack_from('<H', header, 24)[0], 2)
+        self.assertLess(os.path.getsize(saved), 512 * 1024)
+
+
 class ToolsTests(Fixture):
     def setUp(self):
         super().setUp()

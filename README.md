@@ -10,7 +10,13 @@
 > `steamapps/workshop/content/550`.
 > Ver `NOTICE.md` para el detalle de autoria y licencia.
 
-**Version actual: 2.1.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+**Version actual: 2.2.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+
+## Novedades de 2.2: VTF y GIF en sprays
+
+* El selector de sprays acepta archivos **VTF** (por ejemplo `rei.vtf`): se valida la cabecera, se guarda tal cual y se copia al juego sin reconvertirlo, conservando sus fotogramas y compresión.
+* Acepta **GIF animados**: se convierten a VTF animado de hasta 8 fotogramas con DXT1/DXT5, dentro del límite de 512 KB de L4D2.
+* Los sprites estáticos ahora se escriben invertidos verticalmente, como espera el formato VTF.
 
 ## Novedades de 2.1: fondo del menú
 
@@ -65,7 +71,7 @@ Selecciona tus mods para Versus, activa la configuración y pulsa **JUGAR**.
 * **Restauración segura**: revierte los cambios hechos por el loader y conserva archivos o ediciones externas.
 * **Detección de Workshop**: lee `left4dead2/addons/workshop` y también `steamapps/workshop/content/550`; el watcher detecta cambios sin reiniciar la app.
 * **Bloqueo con juego abierto**: evita modificar archivos mientras Left 4 Dead 2 está ejecutándose.
-* **Sprays, fondo del menú y herramientas EITOX**: crea y equipa sprays, cambia el fondo del menú y ajusta mira, glows y binds sin perder tus comandos (ver secciones 2.0 y 2.1).
+* **Sprays, fondo del menú y herramientas EITOX**: crea y equipa sprays (PNG, VTF o GIF), cambia el fondo del menú y ajusta mira, glows y binds sin perder tus comandos (ver secciones 2.0 a 2.2).
 * **CLI**: utilidades de línea de comandos para detectar el juego, diagnosticar, listar mods y gestionar la carga Versus.
 * **Auto-actualizador**: al arrancar consulta las releases de GitHub y avisa en la barra lateral cuando hay una version nueva. **Solo funciona al ejecutar desde código fuente** (no en el `.exe`/binario compilado, donde el botón abre la release en el navegador): descarga el zip de la release, guarda una copia de los archivos actuales en `.backup-previous`, los reemplaza y pide reiniciar. Si no puede crear la copia o falla la escritura, aborta sin dejar una instalación a medias. No toca el entorno virtual (`.venv`), la configuracion del usuario ni el juego.
 

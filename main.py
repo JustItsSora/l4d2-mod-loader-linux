@@ -2259,8 +2259,10 @@ def main(page: ft.Page):
             try:
                 result = spray_picker.pick_files(
                     allow_multiple=False,
-                    file_type=ft.FilePickerFileType.IMAGE,
-                    dialog_title="Elige una imagen para el spray")
+                    file_type=ft.FilePickerFileType.CUSTOM,
+                    allowed_extensions=['png', 'jpg', 'jpeg', 'bmp',
+                                        'gif', 'vtf'],
+                    dialog_title="Elige imagen, GIF o VTF para el spray")
                 files = await result if hasattr(result, "__await__") else result
             except Exception as ex:
                 dbg("spray picker ERR %r" % ex)
@@ -2317,7 +2319,7 @@ def main(page: ft.Page):
                    else "No se pudo quitar el spray.", "ok" if ok else "err")
 
         content = ft.Column([
-            ft.Text("Crea un spray de 256x256 y equípalo en L4D2.",
+            ft.Text("Acepta PNG/JPG, VTF y GIF animado. Equípalo en L4D2.",
                     size=13, color=TEXT_DIM),
             ft.Row([ft.FilledButton(
                 "Elegir imagen",
