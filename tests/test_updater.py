@@ -197,6 +197,78 @@ class ApplyUpdateTests(unittest.TestCase):
             with open(os.path.join(app_dir, "main.py")) as file:
                 self.assertEqual(file.read(), "plano")
 
+    def make_zip_with_modes(self, path, entries):
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, content, mode in entries:
+                info = zipfile.ZipInfo(name)
+                info.external_attr = mode << 16
+                archive.writestr(info, content)
+
+    def test_executable_scripts_stay_executable(self):
+        # ZipFile ignora los permisos del zip: sin esto run-linux.sh y el acceso
+        # directo .desktop dejan de abrir tras actualizar desde la app.
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = os.path.join(tmp, "app")
+            os.makedirs(app_dir)
+            script = os.path.join(app_dir, "run-linux.sh")
+            with open(script, "w") as file:
+                file.write("viejo")
+            os.chmod(script, 0o755)
+            archive = os.path.join(tmp, "update.zip")
+            self.make_zip_with_modes(archive, [
+                ("app-2.3/run-linux.sh", "nuevo", 0o755),
+                ("app-2.3/main.py", "nuevo", 0o644),
+            ])
+            updater.apply_update(archive, app_dir)
+            self.assertEqual(os.stat(script).st_mode & 0o111, 0o111)
+            self.assertEqual(
+                os.stat(os.path.join(app_dir, "main.py")).st_mode & 0o111, 0)
+
+    def test_zip_modes_never_touch_files_outside_the_extraction_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = os.path.join(tmp, "app")
+            os.makedirs(app_dir)
+            outside = os.path.join(tmp, "ajeno.txt")
+            with open(outside, "w") as file:
+                file.write("no me toques")
+            os.chmod(outside, 0o644)
+            archive = os.path.join(tmp, "update.zip")
+            self.make_zip_with_modes(archive, [
+                ("../ajeno.txt", "x", 0o755),
+                ("app-2.3/main.py", "nuevo", 0o644),
+            ])
+            with mock.patch.object(tempfile, "tempdir", tmp):  # la extraccion cuelga de tmp
+                updater.apply_update(archive, app_dir)
+            self.assertEqual(os.stat(outside).st_mode & 0o111, 0)
+
+
+class ScriptPermissionTests(unittest.TestCase):
+    def test_scripts_left_without_exec_bit_are_repaired(self):
+        # El actualizador 2.2 los dejaba sin permiso al aplicar la 2.3.
+        with tempfile.TemporaryDirectory() as app_dir:
+            script = os.path.join(app_dir, "run-linux.sh")
+            notes = os.path.join(app_dir, "notas.txt")
+            for path in (script, notes):
+                with open(path, "w") as file:
+                    file.write("x")
+                os.chmod(path, 0o644)
+            self.assertEqual(updater.ensure_scripts_executable(app_dir), 1)
+            self.assertEqual(os.stat(script).st_mode & 0o111, 0o111)
+            self.assertEqual(os.stat(notes).st_mode & 0o111, 0)
+            self.assertEqual(updater.ensure_scripts_executable(app_dir), 0)
+
+    def test_private_scripts_stay_private(self):
+        with tempfile.TemporaryDirectory() as app_dir:
+            script = os.path.join(app_dir, "build-linux.sh")
+            with open(script, "w") as file:
+                file.write("x")
+            os.chmod(script, 0o600)
+            updater.ensure_scripts_executable(app_dir)
+            self.assertEqual(os.stat(script).st_mode & 0o777, 0o700)
+
+    def test_missing_folder_is_not_an_error(self):
+        self.assertEqual(updater.ensure_scripts_executable("/no/existe/l4d2"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

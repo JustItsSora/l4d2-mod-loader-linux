@@ -69,6 +69,21 @@ def _quant(n, singular, plural):
     return "%d %s" % (n, singular if n == 1 else plural)
 
 
+def restore_all_changes(game, log):
+    """Deshace todo lo que el loader cambia en el juego; un fallo no detiene los demas pasos."""
+    ok = True
+    for label, step in (("gameinfo y mods", core.restore),
+                        ("fondo del menú", l4d2_menu.restore),
+                        ("spray", l4d2_sprays.uninstall_spray),
+                        ("autoexec.cfg", l4d2_tools.restore)):  # al final: devuelve el autoexec original
+        try:
+            ok = bool(step(game, log)) and ok
+        except Exception as ex:
+            log("[!] Fallo al restaurar %s: %r" % (label, ex))
+            ok = False
+    return ok
+
+
 def main(page: ft.Page):
     page.title = "L4D2 Mod Loader"
     page.bgcolor = BG
@@ -3432,7 +3447,7 @@ def main(page: ft.Page):
                 try:
                     await save_last_config_async("Antes de restaurar original", game)
                     ok = await asyncio.to_thread(
-                        core.restore, game, debug_log)
+                        restore_all_changes, game, debug_log)
                 except Exception as ex:
                     ok = False
                     dbg("restore async ERR %r" % ex)
@@ -3469,6 +3484,9 @@ def main(page: ft.Page):
                 "Se revertirá la visión de infectado modificada por el loader.",
                 "Se retirará cualquier cfg de glows que dejara una versión anterior del loader.",
                 "Se eliminarán únicamente copias de mods creadas por el loader.",
+                "Se devolverán los vídeos originales del menú y se quitará el fondo personalizado.",
+                "Se quitará el spray equipado.",
+                "Se revertirán los cambios del loader en autoexec.cfg (mira, binds y spray).",
             ],
             note=("Los VPK de Workshop, mods externos y cambios ajenos al "
                   "programa se conservarán."),
@@ -3771,6 +3789,8 @@ def main(page: ft.Page):
 
 
 if __name__ == "__main__":
+    if not l4d2_updater.is_frozen():
+        l4d2_updater.ensure_scripts_executable(l4d2_updater.app_root())
     if hasattr(ft, "run"):
         ft.run(main)
     else:

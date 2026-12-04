@@ -10,7 +10,16 @@
 > `steamapps/workshop/content/550`.
 > Ver `NOTICE.md` para el detalle de autoria y licencia.
 
-**Version actual: 2.2.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+**Version actual: 2.3.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+
+## Novedades de 2.3: sprays y fondo del menú que sí se ven
+
+* **Ruta correcta**: el fondo del menú y los sprays se escribían en `<juego>/materials/...`, una carpeta que el juego no monta (solo lee `left4dead2/`, la de `gameinfo.txt`), por eso no se veían. Ahora van a `left4dead2/materials/...`; al restaurar se limpia también la ubicación antigua.
+* **Fondo del menú más seguro**: antes de apartar los vídeos `.bik` se copian y se verifican por hash; el estado se guarda antes de tocar el juego y, si algo falla, se deshace solo. «Restaurar original» devuelve los vídeos y deja el registro sin entradas pendientes.
+* **VTF y GIF**: el VTF se valida antes de copiarlo (versiones 7.0 a 7.2; BGRA8888, RGBA8888, DXT1 y DXT5; sin cubemaps ni texturas 3D; completo y de 512 KB como máximo). Si no es válido no se escribe nada en el juego. Los sprays estáticos ya no se invierten verticalmente (corrige lo indicado en la 2.2): el VTF guarda las filas de arriba abajo.
+* **Restaurar original** también retira el fondo del menú, el spray equipado y los cambios del loader en `autoexec.cfg`.
+* **Scripts**: `run-linux.sh` comprueba `flet` y `Pillow` en cada arranque y los instala desde `requirements.txt` si faltan; `install-bazzite.sh` ya no oculta fallos de `dnf` ni de `pip` y verifica que la app importa sus dependencias.
+* **Auto-actualizador**: conserva el permiso de ejecución de los `.sh` (ver «Actualizar»).
 
 ## Novedades de 2.2: VTF y GIF en sprays
 
@@ -71,7 +80,7 @@ Selecciona tus mods para Versus, activa la configuración y pulsa **JUGAR**.
 * **Restauración segura**: revierte los cambios hechos por el loader y conserva archivos o ediciones externas.
 * **Detección de Workshop**: lee `left4dead2/addons/workshop` y también `steamapps/workshop/content/550`; el watcher detecta cambios sin reiniciar la app.
 * **Bloqueo con juego abierto**: evita modificar archivos mientras Left 4 Dead 2 está ejecutándose.
-* **Sprays, fondo del menú y herramientas EITOX**: crea y equipa sprays (PNG, VTF o GIF), cambia el fondo del menú y ajusta mira, glows y binds sin perder tus comandos (ver secciones 2.0 a 2.2).
+* **Sprays, fondo del menú y herramientas EITOX**: crea y equipa sprays (PNG, VTF o GIF), cambia el fondo del menú y ajusta mira, glows y binds sin perder tus comandos (ver secciones 2.0 a 2.3).
 * **CLI**: utilidades de línea de comandos para detectar el juego, diagnosticar, listar mods y gestionar la carga Versus.
 * **Auto-actualizador**: al arrancar consulta las releases de GitHub y avisa en la barra lateral cuando hay una version nueva. **Solo funciona al ejecutar desde código fuente** (no en el `.exe`/binario compilado, donde el botón abre la release en el navegador): descarga el zip de la release, guarda una copia de los archivos actuales en `.backup-previous`, los reemplaza y pide reiniciar. Si no puede crear la copia o falla la escritura, aborta sin dejar una instalación a medias. No toca el entorno virtual (`.venv`), la configuracion del usuario ni el juego.
 
@@ -178,6 +187,13 @@ pip install -r requirements.txt
 python main.py
 ```
 
+## Actualizar
+
+* **Desde la app (código fuente)**: al arrancar consulta la última release de GitHub. Si hay una versión nueva aparece un aviso y el botón de la barra lateral pasa a «Actualización X.Y»: púlsalo, revisa las notas y elige «Actualizar ahora»; al terminar pulsa «Reiniciar». Descarga `l4d2-loader-linux-*.zip`, guarda tus archivos actuales en `.backup-previous` y los reemplaza sin tocar `.venv`, tu configuración ni el juego.
+* **Ejecutable compilado**: no se actualiza en sitio; el botón abre la página de la release. Baja `l4d2-loader-linux-vX.Y.tar.gz`, descomprime y ejecuta `L4D2 Mod Loader`.
+* **A mano**: `git pull` (o descomprime el zip de la release sobre la carpeta) y lanza `./run-linux.sh`, que instala las dependencias nuevas si faltan.
+* Si tras actualizar **desde la 2.2** sin reiniciar desde la app `./run-linux.sh` da «Permission denied», ejecuta `chmod +x *.sh` una vez: el actualizador de la 2.2 no conservaba el permiso de ejecución (desde la 2.3 sí, y la app lo repara al arrancar).
+
 ## Compilar el `.exe`
 
 ```bash
@@ -197,7 +213,7 @@ Desde la 1.2 el loader ya no crea ni edita glows, para que no pisen los de los m
 
 ## Restauración
 
-**Restaurar original** devuelve `gameinfo.txt`, visión de infectado y copias de mods al estado anterior al loader (y retira cualquier glow heredado de versiones anteriores).
+**Restaurar original** devuelve `gameinfo.txt`, visión de infectado y copias de mods al estado anterior al loader (y retira cualquier glow heredado de versiones anteriores). También devuelve los vídeos originales del menú y quita el fondo personalizado, desequipa el spray y revierte los cambios del loader en `autoexec.cfg` (mira, binds y spray).
 
 Si otra herramienta o el usuario modificó `gameinfo.txt` después, el loader conserva esos cambios externos y solo retira sus propias entradas administradas.
 

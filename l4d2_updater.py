@@ -49,6 +49,25 @@ def is_frozen():
     return bool(getattr(sys, "frozen", False))
 
 
+def ensure_scripts_executable(app_dir):
+    """Devuelve el permiso de ejecucion a los .sh que el actualizador 2.2 dejaba sin el.
+
+    shortcut: trata todo .sh de la carpeta como lanzador; vale mientras lo sean todos.
+    """
+    fixed = 0
+    try:
+        for name in os.listdir(app_dir):
+            path = os.path.join(app_dir, name)
+            if name.endswith(".sh") and os.path.isfile(path):
+                mode = os.stat(path).st_mode
+                if not mode & 0o100:
+                    os.chmod(path, mode | ((mode & 0o444) >> 2))
+                    fixed += 1
+    except OSError:
+        pass
+    return fixed
+
+
 def format_size(size):
     size = int(size or 0)
     if size <= 0:
@@ -208,7 +227,11 @@ def apply_update(archive_path, app_dir):
     with tempfile.TemporaryDirectory() as work:
         try:
             with zipfile.ZipFile(archive_path) as zip_file:
-                zip_file.extractall(work)
+                for info in zip_file.infolist():
+                    path = zip_file.extract(info, work)
+                    executable = (info.external_attr >> 16) & 0o111
+                    if executable and not info.is_dir():  # extract ignora los permisos del zip
+                        os.chmod(path, os.stat(path).st_mode | executable)
         except (OSError, zipfile.BadZipFile) as error:
             raise UpdateError("No se pudo descomprimir la actualizacion: %s"
                               % error)

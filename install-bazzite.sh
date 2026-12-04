@@ -61,9 +61,9 @@ fi
 # ─── Instalar dependencias dentro del contenedor ────────────────────
 info "Instalando dependencias en el contenedor (puede tardar la primera vez)..."
 distrobox enter "$CONTAINER_NAME" -- bash -c '
-  set -e
+  set -eo pipefail
   echo "[*] Instalando paquetes del sistema..."
-  sudo dnf install -y \
+  if ! sudo dnf install -y \
     python3 \
     python3-pip \
     python3-devel \
@@ -74,7 +74,11 @@ distrobox enter "$CONTAINER_NAME" -- bash -c '
     xdg-utils \
     libappindicator-gtk3 \
     webkit2gtk4.1 \
-    2>&1 | tail -5
+    2>&1 | tail -5; then
+    echo "[✗] dnf no pudo instalar los paquetes. Si el error menciona mpv-libs,"
+    echo "    activa RPM Fusion Free dentro del contenedor y repite ./install-bazzite.sh"
+    exit 1
+  fi
   echo "[✓] Paquetes instalados."
 '
 ok "Dependencias del sistema instaladas."
@@ -82,15 +86,14 @@ ok "Dependencias del sistema instaladas."
 # ─── Crear venv e instalar Flet ─────────────────────────────────────
 info "Creando entorno virtual e instalando Flet..."
 distrobox enter "$CONTAINER_NAME" -- bash -c "
-  set -e
+  set -eo pipefail
   cd '$SCRIPT_DIR'
   if [ ! -d .venv ]; then
     python3 -m venv .venv
     echo '[✓] Entorno virtual creado.'
   fi
-  .venv/bin/pip install --upgrade pip 2>&1 | tail -1
-  .venv/bin/pip install 'flet[desktop]==0.86.5' 2>&1 | tail -3
-  echo '[✓] Flet instalado.'
+  .venv/bin/python -m pip install -r requirements.txt 2>&1 | tail -3
+  echo '[✓] Dependencias instaladas (requirements.txt).'
 "
 ok "Entorno virtual listo."
 
@@ -155,15 +158,13 @@ ok "Entrada de menú creada: $DESKTOP_FILE"
 
 # ─── Verificación rápida ────────────────────────────────────────────
 info "Verificando la instalación..."
-TEST_RESULT=$(distrobox enter "$CONTAINER_NAME" -- bash -c "
+if distrobox enter "$CONTAINER_NAME" -- bash -c "
   cd '$SCRIPT_DIR'
-  .venv/bin/python -c 'import flet; print(\"flet_ok\")' 2>/dev/null
-" 2>/dev/null || echo "flet_fail")
-
-if echo "$TEST_RESULT" | grep -q "flet_ok"; then
-  ok "Flet importa correctamente."
+  .venv/bin/python -c 'import flet, PIL'
+"; then
+  ok "Flet y Pillow se importan correctamente."
 else
-  warn "No se pudo verificar Flet. Puede funcionar igualmente al abrir."
+  fail "El entorno no puede importar flet/Pillow; la app no arrancaría. Revisa los errores de arriba."
 fi
 
 echo ""

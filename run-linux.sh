@@ -70,6 +70,16 @@ if ! command -v "$PYTHON" >/dev/null 2>&1; then
 fi
 
 # ─── Crear entorno virtual ──────────────────────────────────────────
+fetch_get_pip() {  # $1 = destino; curl y, si falta o falla, urllib
+  local url=https://bootstrap.pypa.io/get-pip.py
+  if command -v curl >/dev/null 2>&1; then
+    if curl -fsSL -o "$1" "$url"; then
+      return 0
+    fi
+  fi
+  "$PYTHON" -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "$url" "$1"
+}
+
 if [ ! -d .venv ]; then
   echo "[*] Creando entorno virtual (.venv)..."
 
@@ -89,24 +99,32 @@ if [ ! -d .venv ]; then
     fi
     # Instalar pip manualmente en el venv sin ensurepip
     echo "[*] Instalando pip en el entorno virtual..."
-    PIP_OK=0
-    if command -v curl >/dev/null 2>&1 \
-        && curl -fsSL https://bootstrap.pypa.io/get-pip.py \
-        | .venv/bin/python 2>/dev/null; then
-      PIP_OK=1
-    elif "$PYTHON" -c "import urllib.request; urllib.request.urlretrieve('https://bootstrap.pypa.io/get-pip.py', '/tmp/get-pip.py')" 2>/dev/null \
-        && .venv/bin/python /tmp/get-pip.py 2>/dev/null; then
-      PIP_OK=1
+    get_pip="$(mktemp)"
+    pip_ok=0
+    if fetch_get_pip "$get_pip"; then
+      if .venv/bin/python "$get_pip"; then
+        pip_ok=1
+      fi
     fi
-    if [ "$PIP_OK" -ne 1 ]; then
+    rm -f "$get_pip"
+    if [ "$pip_ok" -ne 1 ]; then
       rm -rf .venv
       echo "[!] No se pudo instalar pip. Instala python3-pip e intenta de nuevo."
       exit 1
     fi
   fi
+fi
 
-  .venv/bin/pip install --upgrade pip 2>&1 | tail -1
-  .venv/bin/pip install -r requirements.txt 2>&1 | tail -3
+# ─── Dependencias de Python (requirements.txt) ──────────────────────
+# Se comprueban en cada arranque: si una instalacion anterior se corto (sin red),
+# el .venv ya existia y nunca se reparaba.
+if ! .venv/bin/python -c 'import flet, PIL' >/dev/null 2>&1; then
+  echo "[*] Instalando dependencias (requirements.txt)..."
+  if ! .venv/bin/python -m pip install -r requirements.txt; then
+    echo "[!] No se pudieron instalar las dependencias (¿sin conexión?)."
+    echo "    El entorno .venv se conserva; vuelve a ejecutar este script con red."
+    exit 1
+  fi
 fi
 
 # ─── Dependencias del cliente Flet (GTK3, mpv, portapapeles, xdg-open) ──

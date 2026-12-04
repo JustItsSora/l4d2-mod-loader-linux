@@ -10,7 +10,7 @@ import tempfile
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from l4d2_game import GameStatusError, l4d2_running
-from l4d2_locking import installation_lock
+from l4d2_locking import locked_installation
 from l4d2_storage import _app_dir, _atomic_write_bytes, _atomic_write_text, load_json
 
 SPRAY_SIZE = 256
@@ -18,7 +18,11 @@ MAX_SPRAY_BYTES = 512 * 1024
 MAX_GIF_FRAMES = 8
 VTF_HEADER = '<4s2IIHHIHH4x3f4xfIBIBBH'
 DXT1, DXT5 = 13, 15
-CUSTOM_REL = os.path.join("materials", "vgui", "logos", "custom")
+# Formatos que el loader sabe escribir y comprobar: (nombre, bytes por pixel o por bloque 4x4).
+VTF_FORMATS = {0: ('RGBA8888', 4), 12: ('BGRA8888', 4), DXT1: ('DXT1', 8), DXT5: ('DXT5', 16)}
+OTHER_FORMATS = {2: 'RGB888', 3: 'BGR888', 14: 'DXT3'}
+# El motor solo monta left4dead2/ (SearchPaths de gameinfo.txt), no la raiz del juego.
+CUSTOM_REL = os.path.join("left4dead2", "materials", "vgui", "logos", "custom")
 VMT_BODY = ('"UnlitGeneric"\n'
             '{\n'
             '\t"$basetexture" "%s"\n'
@@ -42,6 +46,26 @@ def installed_path():
 
 def custom_dir(l4d2):
     return os.path.join(l4d2, CUSTOM_REL)
+
+
+def _legacy_custom_dir(l4d2):
+    # Hasta la 2.2 se escribia aqui, donde el motor no lo lee; solo se limpia.
+    return os.path.join(l4d2, "materials", "vgui", "logos", "custom")
+
+
+def _key(l4d2):
+    return os.path.abspath(l4d2).lower()
+
+
+def _prune(folder, stop):
+    """Quita carpetas vacias de hijo a padre, sin llegar nunca a `stop`."""
+    folder, stop = os.path.abspath(folder), os.path.abspath(stop)
+    while folder.startswith(stop + os.sep):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            return
+        folder = os.path.dirname(folder)
 
 
 def _safe_name(name):
@@ -110,28 +134,49 @@ def _font(size):
     return ImageFont.load_default()
 
 
+def _level_bytes(fmt, width, height):
+    unit = VTF_FORMATS[fmt][1]
+    if fmt in (DXT1, DXT5):
+        return max(1, (width + 3) // 4) * max(1, (height + 3) // 4) * unit
+    return width * height * unit
+
+
 def validate_vtf(path):
-    if os.path.getsize(path) > MAX_SPRAY_BYTES:
+    """Comprueba que el VTF es de un tipo que el loader puede verificar entero
+    (v7.0-7.2; BGRA8888, RGBA8888, DXT1 o DXT5; 1..N fotogramas) y no esta truncado."""
+    total = os.path.getsize(path)
+    if total > MAX_SPRAY_BYTES:
         raise ValueError('El VTF supera 512 KB y el juego no lo mostraria.')
     with open(path, 'rb') as file:
         header = file.read(80)
-    if len(header) < 80 or header[:4] != b'VTF\0':
+    if len(header) < 64 or header[:4] != b'VTF\0':
         raise ValueError('El archivo no es un VTF valido.')
     major, minor, size = struct.unpack_from('<III', header, 4)
-    width, height = struct.unpack_from('<HH', header, 16)
-    if major != 7 or size < 64 or not width or not height or \
-            width & (width - 1) or height & (height - 1):
-        raise ValueError('El VTF no es compatible con L4D2.')
-    frames = struct.unpack_from('<H', header, 24)[0] or 1
+    width, height, flags, frames = struct.unpack_from('<HHIH', header, 16)
+    fmt, mips = struct.unpack_from('<iB', header, 52)
+    low_fmt, low_width, low_height = struct.unpack_from('<iBB', header, 57)
+    depth = struct.unpack_from('<H', header, 63)[0] if minor >= 2 and len(header) >= 65 else 1
+    if major != 7 or minor > 2:
+        raise ValueError('VTF v%d.%d no soportado: guardalo como 7.0, 7.1 o 7.2 (VTFEdit).'
+                         % (major, minor))
+    if size < 64 or frames < 1 or not 1 <= mips <= max(width, height).bit_length():
+        raise ValueError('El VTF esta danado (cabecera invalida).')
+    if not width or not height or width & (width - 1) or height & (height - 1):
+        raise ValueError('Las dimensiones %dx%d no son potencia de dos (por ejemplo 256x256).'
+                         % (width, height))
+    if flags & 0x4000 or depth > 1:
+        raise ValueError('No se admiten cubemaps ni texturas 3D.')
+    if fmt not in VTF_FORMATS:
+        raise ValueError('Formato de pixel %s no soportado (usa BGRA8888, RGBA8888, DXT1 o DXT5).'
+                         % OTHER_FORMATS.get(fmt, fmt))
+    needed = size + sum(_level_bytes(fmt, max(1, width >> level), max(1, height >> level))
+                        for level in range(mips)) * frames
+    if low_fmt in VTF_FORMATS and low_width and low_height:
+        needed += _level_bytes(low_fmt, low_width, low_height)
+    if total < needed:
+        raise ValueError('El VTF esta incompleto o danado: faltan %d bytes.' % (needed - total))
     return {'width': width, 'height': height, 'frames': frames,
-            'version': (major, minor)}
-
-
-def _flip_blocks(data, width, block_bytes):
-    row = (width // 4) * block_bytes
-    if not row:
-        return data
-    return b''.join(data[i:i + row] for i in range(len(data) - row, -1, -row))
+            'version': (major, minor), 'format': VTF_FORMATS[fmt][0]}
 
 
 def write_animated_vtf(path, frames):
@@ -150,7 +195,6 @@ def write_animated_vtf(path, frames):
         images.append(image)
     has_alpha = any(image.getextrema()[3][0] < 255 for image in images)
     fmt = DXT5 if has_alpha else DXT1
-    block_bytes = 16 if fmt == DXT5 else 8
     sample = images[0].convert('RGB').resize((16, 16), Image.BOX).tobytes()
     reflectivity = tuple(sum(sample[channel::3]) / (256.0 * 255.0)
                          for channel in range(3))
@@ -162,7 +206,7 @@ def write_animated_vtf(path, frames):
     for image in images:
         buffer = io.BytesIO()
         image.save(buffer, 'DDS', pixel_format='DXT5' if has_alpha else 'DXT1')
-        parts.append(_flip_blocks(buffer.getvalue()[128:], SPRAY_SIZE, block_bytes))
+        parts.append(buffer.getvalue()[128:])   # sin cabecera DDS; fila superior primero, como el VTF
     data = b''.join(parts)
     if len(data) > MAX_SPRAY_BYTES:
         raise ValueError('El spray animado supera 512 KB; usa menos fotogramas.')
@@ -230,7 +274,7 @@ def _mips(image):
     return mips
 
 
-def write_vtf(path, image, max_bytes=None):
+def vtf_bytes(image, max_bytes=None):
     width, height = image.size
     if width <= 0 or height <= 0 or width & (width - 1) or height & (height - 1):
         raise ValueError('El VTF requiere dimensiones potencia de dos.')
@@ -244,10 +288,15 @@ def write_vtf(path, image, max_bytes=None):
     header = header.ljust(80, b'\0')
     chunks = [header]
     for mip in reversed(mips):
-        chunks.append(mip.transpose(Image.FLIP_TOP_BOTTOM).tobytes('raw', 'BGRA'))
+        chunks.append(mip.tobytes('raw', 'BGRA'))   # el VTF guarda la fila superior primero
     data = b''.join(chunks)
     if max_bytes and len(data) > max_bytes:
         raise ValueError('El VTF supera el tamano permitido (%d bytes).' % max_bytes)
+    return data
+
+
+def write_vtf(path, image, max_bytes=None):
+    data = vtf_bytes(image, max_bytes)
     _atomic_write_bytes(path, data)
     return len(data)
 
@@ -260,6 +309,7 @@ def _game_running_safe(log):
         return True
 
 
+@locked_installation
 def install_spray(l4d2, name, log=print):
     if not l4d2 or _game_running_safe(log):
         log('[!] Cierra Left 4 Dead 2 antes de equipar un spray.')
@@ -267,67 +317,90 @@ def install_spray(l4d2, name, log=print):
     safe = _safe_name(name)
     library_vtf = os.path.join(sprays_dir(), safe + '.vtf')
     library_png = os.path.join(sprays_dir(), safe + '.png')
-    source = library_vtf if os.path.isfile(library_vtf) else library_png
-    if not os.path.isfile(source):
+    if not os.path.isfile(library_vtf) and not os.path.isfile(library_png):
         log('[!] No existe el spray guardado: ' + safe)
         return False
-    vtf_path = os.path.join(custom_dir(l4d2), safe + '.vtf')
-    vmt_path = os.path.join(custom_dir(l4d2), safe + '.vmt')
-    os.makedirs(os.path.dirname(vtf_path), exist_ok=True)
-    try:
+    try:    # el VTF se prepara y valida entero antes de tocar el juego
         if os.path.isfile(library_vtf):
             validate_vtf(library_vtf)
-            shutil.copyfile(library_vtf, vtf_path)
-            size = os.path.getsize(vtf_path)
+            with open(library_vtf, 'rb') as file:
+                vtf = file.read()
         else:
-            with Image.open(source) as image:
+            with Image.open(library_png) as image:
                 image.load()
-                size = write_vtf(vtf_path, image, max_bytes=MAX_SPRAY_BYTES)
+                vtf = vtf_bytes(image, max_bytes=MAX_SPRAY_BYTES)
     except (OSError, ValueError) as ex:
         log('[!] No se pudo crear el VTF: %s' % ex)
         return False
-    vmt = VMT_BODY % ('vgui/logos/custom/' + safe)
+    folder = custom_dir(l4d2)
+    installed = _load_installed()
+    mine = list(installed.get(_key(l4d2)) or [])
+    new = [name for name in (safe + '.vtf', safe + '.vmt') if name not in mine]
+    if any(os.path.exists(os.path.join(folder, name)) for name in new):
+        log('[!] Ya existe %s.vtf en el juego y no es del loader; usa otro nombre.' % safe)
+        return False
+    registered = dict(installed)
+    registered[_key(l4d2)] = mine + new
+    if not _save_installed(registered):    # primero el registro: lo instalado siempre se puede quitar
+        log('[!] No se pudo guardar el registro de sprays; el juego no se modifica.')
+        return False
+
+    def rollback():
+        for filename in new:
+            try:
+                os.remove(os.path.join(folder, filename))
+            except OSError:
+                pass
+        _prune(folder, os.path.join(l4d2, 'left4dead2'))
+        _save_installed(installed)
+
     try:
-        _atomic_write_text(vmt_path, vmt)
+        _atomic_write_bytes(os.path.join(folder, safe + '.vtf'), vtf)
+        _atomic_write_text(os.path.join(folder, safe + '.vmt'),
+                           VMT_BODY % ('vgui/logos/custom/' + safe))
     except OSError as ex:
-        log('[!] No se pudo crear el VMT: %s' % ex)
+        log('[!] No se pudo escribir el spray en el juego: %s' % ex)
+        rollback()
         return False
     try:
         from l4d2_tools import set_values
-        if not set_values(l4d2, {'cl_logofile': 'materials\\vgui\\logos\\custom\\%s.vtf' % safe}, log):
-            return False
+        registered_cvar = set_values(
+            l4d2, {'cl_logofile': 'materials\\vgui\\logos\\custom\\%s.vtf' % safe}, log)
     except Exception as ex:
         log('[!] No se pudo registrar el spray en autoexec.cfg: %s' % ex)
+        registered_cvar = False
+    if not registered_cvar:
+        rollback()
         return False
-    installed = _load_installed()
-    installed[os.path.abspath(l4d2).lower()] = [safe + '.vtf', safe + '.vmt']
-    if not _save_installed(installed):
-        log('[!] El spray esta instalado pero no se pudo registrar para desinstalarlo.')
-        return False
-    log('[OK] Spray equipado: %s (%d bytes)' % (safe, size))
+    log('[OK] Spray equipado: %s (%d bytes)' % (safe, len(vtf)))
     return True
 
 
+@locked_installation
 def uninstall_spray(l4d2, log=print):
     if not l4d2:
         return False
     installed = _load_installed()
-    key = os.path.abspath(l4d2).lower()
-    names = installed.pop(key, None)
-    if not names and _game_running_safe(log):
+    names = installed.get(_key(l4d2))
+    if not names:
+        log('[*] No hay spray instalado por el loader.')
+        return True
+    if _game_running_safe(log):
         log('[!] Cierra Left 4 Dead 2 antes de quitar el spray.')
         return False
-    target = custom_dir(l4d2)
-    for filename in names or []:
-        if not re.fullmatch(r'[A-Za-z0-9_-]{1,48}\.(vtf|vmt)', str(filename)):
-            continue
-        path = os.path.join(target, filename)
-        try:
-            if os.path.isfile(path):
-                os.remove(path)
-        except OSError as ex:
-            log('[!] No se pudo borrar %s: %s' % (filename, ex))
-            return False
+    for folder in (custom_dir(l4d2), _legacy_custom_dir(l4d2)):
+        for filename in names:
+            if not re.fullmatch(r'[A-Za-z0-9_-]{1,48}\.(vtf|vmt)', str(filename)):
+                continue
+            path = os.path.join(folder, filename)
+            try:
+                if os.path.isfile(path):
+                    os.remove(path)
+            except OSError as ex:
+                log('[!] No se pudo borrar %s: %s' % (filename, ex))
+                return False
+    _prune(custom_dir(l4d2), os.path.join(l4d2, 'left4dead2'))
+    _prune(_legacy_custom_dir(l4d2), l4d2)
     try:
         from l4d2_tools import remove_keys
         if not remove_keys(l4d2, ['cl_logofile'], log):
@@ -335,6 +408,7 @@ def uninstall_spray(l4d2, log=print):
     except Exception as ex:
         log('[!] No se pudo quitar cl_logofile: %s' % ex)
         return False
+    installed.pop(_key(l4d2), None)
     if not _save_installed(installed):
         log('[!] No se pudo actualizar el registro de sprays.')
         return False

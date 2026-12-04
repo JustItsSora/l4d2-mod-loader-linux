@@ -1,4 +1,7 @@
+import io
+import json
 import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -13,8 +16,76 @@ sys.path.insert(0, ROOT)
 import eitox_cli
 import l4d2_menu as menu
 import l4d2_sprays as sprays
+import l4d2_storage as storage
 import l4d2_tools as tools
 from l4d2_game import GameStatusError
+
+BLOCK_BYTES = {13: 8, 14: 16, 15: 16}   # DXT1, DXT3, DXT5
+PIXEL_BYTES = {0: 4, 12: 4}             # RGBA8888, BGRA8888
+
+
+def level_bytes(fmt, width, height):
+    if fmt in BLOCK_BYTES:
+        return max(1, (width + 3) // 4) * max(1, (height + 3) // 4) * BLOCK_BYTES[fmt]
+    return width * height * PIXEL_BYTES[fmt]
+
+
+def make_vtf(path, width, height, fmt, frames=1, mips=1, minor=2, flags=0):
+    """VTF escrito byte a byte segun la especificacion, sin usar el codigo del loader."""
+    size = 80 if minor >= 2 else 64
+    header = struct.pack('<4s3IHHIHH4x3f4xfIBiBBH', b'VTF\0', 7, minor, size, width,
+                         height, flags, frames, 0, .5, .5, .5, 1.0, fmt, mips, -1, 0, 0,
+                         1)[:size].ljust(size, b'\0')
+    body = b''
+    for level in range(mips - 1, -1, -1):      # de la mip mas pequena a la mayor
+        chunk = level_bytes(fmt, max(1, width >> level), max(1, height >> level))
+        for frame in range(frames):
+            body += bytes([frame + 1]) * chunk  # un valor distinto por fotograma
+    with open(path, 'wb') as file:
+        file.write(header + body)
+    return header + body
+
+
+def decode_vtf(path, frame=0):
+    """Mip mayor de un fotograma tal como la lee el motor: fila superior primero."""
+    with open(path, 'rb') as file:
+        data = file.read()
+    width, height = struct.unpack_from('<HH', data, 16)
+    frames = struct.unpack_from('<H', data, 24)[0]
+    fmt = struct.unpack_from('<i', data, 52)[0]
+    chunk = level_bytes(fmt, width, height)
+    payload = data[-chunk * frames:][frame * chunk:(frame + 1) * chunk]
+    if fmt in PIXEL_BYTES:
+        return Image.frombuffer('RGBA', (width, height), payload, 'raw',
+                                'BGRA' if fmt == 12 else 'RGBA', 0, 1)
+    dds = (b'DDS ' + struct.pack('<7I44s', 124, 0x81007, height, width, len(payload),
+                                 0, 0, bytes(44))
+           + struct.pack('<2I4s5I', 32, 4, b'DXT1' if fmt == 13 else b'DXT5', 0, 0, 0, 0, 0)
+           + struct.pack('<5I', 0x1000, 0, 0, 0, 0))
+    return Image.open(io.BytesIO(dds + payload)).convert('RGBA')
+
+
+def snapshot(root):
+    """Archivos (con su contenido) y carpetas del juego; ignora los datos del loader."""
+    found = {}
+    for folder, dirs, files in os.walk(root):
+        if folder == root:
+            dirs[:] = [name for name in dirs if name != 'appdata']
+        for name in dirs:
+            found[os.path.relpath(os.path.join(folder, name), root) + '/'] = None
+        for name in files:
+            path = os.path.join(folder, name)
+            with open(path, 'rb') as file:
+                found[os.path.relpath(path, root)] = file.read()
+    return found
+
+
+def registry(path):
+    try:
+        with open(path, encoding='utf-8') as file:
+            return json.load(file)
+    except FileNotFoundError:
+        return {}
 
 
 class Fixture(unittest.TestCase):
@@ -59,6 +130,9 @@ class SprayTests(Fixture):
     def test_install_writes_vtf_vmt_and_logofile(self):
         sprays.create_spray(self.image(), 'test')
         self.assertTrue(sprays.install_spray(self.game, 'test', self.log))
+        # el motor solo monta left4dead2/: ahi tiene que quedar, no en la raiz del juego
+        self.assertEqual(sprays.custom_dir(self.game), os.path.join(
+            self.game, 'left4dead2', 'materials', 'vgui', 'logos', 'custom'))
         base = os.path.join(sprays.custom_dir(self.game), 'test')
         self.assertTrue(os.path.isfile(base + '.vtf'))
         self.assertTrue(os.path.isfile(base + '.vmt'))
@@ -71,6 +145,7 @@ class SprayTests(Fixture):
         values = tools.read_values(self.game)
         self.assertEqual(values.get('cl_logofile'),
                          'materials\\vgui\\logos\\custom\\test.vtf')
+        self.assertFalse(os.path.exists(os.path.join(self.game, 'materials')))
 
     def test_uninstall_removes_game_files_and_logofile(self):
         sprays.create_spray(self.image(), 'test')
@@ -79,6 +154,65 @@ class SprayTests(Fixture):
         self.assertFalse(os.path.exists(os.path.join(
             sprays.custom_dir(self.game), 'test.vtf')))
         self.assertNotIn('cl_logofile', tools.read_values(self.game))
+
+    def test_jpg_is_accepted_and_installs_as_bgra_vtf(self):
+        path = os.path.join(self.game, 'foto.jpg')
+        Image.new('RGB', (300, 200), (200, 120, 40)).save(path, 'JPEG')
+        sprays.create_spray(path, 'foto')
+        self.assertTrue(sprays.install_spray(self.game, 'foto', self.log))
+        installed = os.path.join(sprays.custom_dir(self.game), 'foto.vtf')
+        with open(installed, 'rb') as file:
+            self.assertEqual(struct.unpack_from('<i', file.read(64), 52)[0], 12)
+        self.assertEqual(decode_vtf(installed).size, (256, 256))
+
+    def test_every_installed_spray_stays_registered_and_removal_is_exact(self):
+        autoexec = os.path.join(self.cfg, 'autoexec.cfg')
+        with open(autoexec, 'w') as file:
+            file.write('echo "mio"\n')
+        for name in ('uno', 'dos'):
+            sprays.create_spray(self.image(), name)
+        before = snapshot(self.game)
+        self.assertTrue(sprays.install_spray(self.game, 'uno', self.log))
+        self.assertTrue(sprays.install_spray(self.game, 'dos', self.log))
+        self.assertTrue(sprays.uninstall_spray(self.game, self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(sprays.installed_path()), {})
+
+    def test_uninstall_without_installed_spray_touches_nothing(self):
+        before = snapshot(self.game)
+        self.assertTrue(sprays.uninstall_spray(self.game, self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertFalse(os.path.exists(tools.state_path()))
+
+    def test_failed_logofile_registration_rolls_the_files_back(self):
+        sprays.create_spray(self.image(), 'test')
+        before = snapshot(self.game)
+        with mock.patch('l4d2_tools.set_values', return_value=False):
+            self.assertFalse(sprays.install_spray(self.game, 'test', self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(sprays.installed_path()), {})
+
+    def test_install_does_not_overwrite_a_file_that_is_not_ours(self):
+        sprays.create_spray(self.image(), 'test')
+        foreign = os.path.join(sprays.custom_dir(self.game), 'test.vtf')
+        os.makedirs(os.path.dirname(foreign))
+        with open(foreign, 'wb') as file:
+            file.write(b'de otro')
+        before = snapshot(self.game)
+        self.assertFalse(sprays.install_spray(self.game, 'test', self.log))
+        self.assertEqual(snapshot(self.game), before)
+
+    def test_uninstall_cleans_files_left_in_the_game_root_by_older_versions(self):
+        legacy = os.path.join(self.game, 'materials', 'vgui', 'logos', 'custom')
+        os.makedirs(legacy)
+        for extension in ('vtf', 'vmt'):
+            with open(os.path.join(legacy, 'rei.' + extension), 'wb') as file:
+                file.write(b'x')
+        with open(sprays.installed_path(), 'w', encoding='utf-8') as file:
+            json.dump({os.path.abspath(self.game).lower(): ['rei.vtf', 'rei.vmt']}, file)
+        self.assertTrue(sprays.uninstall_spray(self.game, self.log))
+        self.assertFalse(os.path.exists(os.path.join(self.game, 'materials')))
+        self.assertEqual(registry(sprays.installed_path()), {})
 
 
 class SprayFormatTests(Fixture):
@@ -96,12 +230,62 @@ class SprayFormatTests(Fixture):
             self.assertEqual(file.read(), data)
         self.assertEqual([item['name'] for item in sprays.list_sprays()], ['rei'])
 
+    def test_supported_vtf_variants_install_byte_for_byte(self):
+        variants = [  # (version menor, formato, ancho, alto, fotogramas, mips)
+            (0, 12, 64, 64, 1, 7),     # BGRA8888, VTF 7.0
+            (1, 0, 128, 64, 1, 8),     # RGBA8888, VTF 7.1
+            (2, 13, 256, 256, 3, 9),   # DXT1 de varios fotogramas, como rei.vtf
+            (2, 15, 128, 128, 2, 8),   # DXT5 animado
+            (2, 12, 256, 256, 1, 9),   # BGRA8888, VTF 7.2 con todas las mips
+        ]
+        for minor, fmt, width, height, frames, mips in variants:
+            with self.subTest(minor=minor, fmt=fmt, frames=frames):
+                source = os.path.join(self.game, 'fuente.vtf')
+                data = make_vtf(source, width, height, fmt, frames, mips, minor)
+                sprays.create_spray(source, 'ok')
+                self.assertTrue(sprays.install_spray(self.game, 'ok', self.log))
+                with open(os.path.join(sprays.custom_dir(self.game), 'ok.vtf'), 'rb') as file:
+                    self.assertEqual(file.read(), data)
+                self.assertTrue(sprays.uninstall_spray(self.game, self.log))
+
+    def test_unsupported_or_corrupt_vtf_is_rejected_with_a_clear_reason(self):
+        def truncated(path):
+            data = make_vtf(path, 256, 256, 13, 3, 9)
+            with open(path, 'wb') as file:
+                file.write(data[:-200])
+
+        cases = [
+            ('incompleto', truncated),
+            ('1020', lambda path: make_vtf(path, 1020, 1024, 13, 1, 1, minor=1)),
+            ('DXT3', lambda path: make_vtf(path, 256, 256, 14)),
+            ('7[.]5', lambda path: make_vtf(path, 256, 256, 13, minor=5)),
+            ('cubemap', lambda path: make_vtf(path, 64, 64, 12, flags=0x4000)),
+            ('512 KB', lambda path: make_vtf(path, 512, 512, 12)),
+        ]
+        for pattern, build in cases:
+            with self.subTest(pattern=pattern):
+                path = os.path.join(self.game, 'mal.vtf')
+                build(path)
+                with self.assertRaisesRegex(ValueError, '(?i)' + pattern):
+                    sprays.create_spray(path, 'mal')
+                self.assertEqual(sprays.list_sprays(), [])
+
     def test_invalid_vtf_is_rejected(self):
         bad = os.path.join(self.game, 'bad.vtf')
         with open(bad, 'wb') as file:
             file.write(b'no soy vtf' * 100)
         with self.assertRaises(ValueError):
             sprays.create_spray(bad, 'bad')
+
+    def test_corrupt_library_vtf_is_not_installed_and_the_game_is_untouched(self):
+        library = os.path.join(sprays.sprays_dir(), 'roto.vtf')
+        data = make_vtf(library, 256, 256, 13, 3, 9)
+        with open(library, 'wb') as file:
+            file.write(data[:-200])
+        before = snapshot(self.game)
+        self.assertFalse(sprays.install_spray(self.game, 'roto', self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(sprays.installed_path()), {})
 
     def test_gif_creates_animated_vtf(self):
         path = os.path.join(self.game, 'anim.gif')
@@ -111,10 +295,37 @@ class SprayFormatTests(Fixture):
                        duration=200, loop=0)
         saved = sprays.create_spray(path, 'anim')
         with open(saved, 'rb') as file:
-            header = file.read(80)
-        self.assertEqual(header[:4], b'VTF\0')
-        self.assertEqual(struct.unpack_from('<H', header, 24)[0], 2)
-        self.assertLess(os.path.getsize(saved), 512 * 1024)
+            data = file.read()
+        self.assertEqual(data[:4], b'VTF\0')
+        self.assertEqual(struct.unpack_from('<H', data, 24)[0], 2)
+        self.assertLess(len(data), 512 * 1024)
+        fmt = struct.unpack_from('<i', data, 52)[0]
+        self.assertEqual(len(data), 80 + 2 * level_bytes(fmt, 256, 256))
+
+    def test_write_vtf_stores_the_top_row_first(self):
+        image = Image.new('RGBA', (64, 64), (0, 0, 255, 255))
+        image.paste((255, 0, 0, 255), (0, 0, 64, 32))        # mitad superior roja
+        path = os.path.join(self.game, 'orientacion.vtf')
+        sprays.write_vtf(path, image)
+        decoded = decode_vtf(path)
+        self.assertEqual(decoded.getpixel((10, 5)), (255, 0, 0, 255))
+        self.assertEqual(decoded.getpixel((10, 60)), (0, 0, 255, 255))
+
+    def test_animated_vtf_is_dxt5_with_alpha_and_stores_the_top_row_first(self):
+        def frame(color):
+            image = Image.new('RGBA', (256, 256), (0, 0, 0, 0))
+            image.paste(color, (0, 0, 256, 128))             # arriba opaco, abajo transparente
+            return image
+
+        path = os.path.join(self.game, 'animado.vtf')
+        sprays.write_animated_vtf(path, [frame((255, 0, 0, 255)), frame((0, 255, 0, 255))])
+        with open(path, 'rb') as file:
+            data = file.read()
+        self.assertEqual(struct.unpack_from('<i', data, 52)[0], 15)
+        self.assertEqual(len(data), 80 + 2 * level_bytes(15, 256, 256))
+        self.assertEqual(decode_vtf(path, 0).getpixel((20, 10)), (255, 0, 0, 255))
+        self.assertEqual(decode_vtf(path, 1).getpixel((20, 10)), (0, 255, 0, 255))
+        self.assertEqual(decode_vtf(path, 0).getpixel((20, 250))[3], 0)
 
 
 class ToolsTests(Fixture):
@@ -143,16 +354,18 @@ class ToolsTests(Fixture):
         self.assertEqual(open(self.autoexec, 'rb').read(), before)
 
 
-class MenuTests(Fixture):
+class GameFixture(Fixture):
+    """Instalacion falsa con la disposicion real: todo cuelga de left4dead2/."""
+
     def setUp(self):
         super().setUp()
-        self.media = os.path.join(self.game, 'media')
-        os.makedirs(self.media, exist_ok=True)
-        self.console = os.path.join(self.game, 'materials', 'console')
+        self.content = os.path.join(self.game, 'left4dead2')
+        self.media = os.path.join(self.content, 'media')
+        self.console = os.path.join(self.content, 'materials', 'console')
+        os.makedirs(self.media)
         for slot in menu.SLOTS:
-            with open(os.path.join(self.media,
-                                   'l4d2_background%s.bik' % slot), 'wb') as file:
-                file.write(b'fake bik')
+            with open(os.path.join(self.media, 'l4d2_background%s.bik' % slot), 'wb') as file:
+                file.write(('bik-%s|' % slot).encode() * 300)
         patcher = mock.patch('l4d2_menu.l4d2_running', return_value=False)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -165,38 +378,183 @@ class MenuTests(Fixture):
             paths.append(path)
         return paths
 
+
+class MenuTests(GameFixture):
     def test_install_uses_vtf_and_hides_videos(self):
-        self.assertTrue(menu.install_backgrounds(
-            self.game, self.images(), self.log))
+        self.assertTrue(menu.install_backgrounds(self.game, self.images(), self.log))
         for slot in menu.SLOTS:
-            for suffix in ('', '_widescreen'):
+            for suffix, size in (('', (1024, 1024)), ('_widescreen', (1024, 512))):
                 base = 'background%s%s' % (slot, suffix)
-                self.assertTrue(os.path.isfile(
-                    os.path.join(self.console, base + '.vtf')))
-                self.assertTrue(os.path.isfile(
-                    os.path.join(self.console, base + '.vmt')))
+                vtf = os.path.join(self.console, base + '.vtf')
+                self.assertEqual(decode_vtf(vtf).size, size)
+                with open(os.path.join(self.console, base + '.vmt'), encoding='utf-8') as file:
+                    vmt = file.read()
+                self.assertIn('"$basetexture" "console/%s"' % base, vmt)
+                for parameter in ('$vertexcolor', '$vertexalpha', '$no_fullbright',
+                                  '$ignorez', '$nolod'):
+                    self.assertIn(parameter, vmt)
             self.assertFalse(os.path.exists(os.path.join(
                 self.media, 'l4d2_background%s.bik' % slot)))
         info = menu.status(self.game)
         self.assertTrue(info['installed'])
         self.assertEqual(info['videos_hidden'], 5)
+        # el motor solo monta left4dead2/: nada debe quedar en la raiz del juego
+        self.assertFalse(os.path.exists(os.path.join(self.game, 'materials')))
+        self.assertFalse(os.path.exists(os.path.join(self.game, 'media')))
 
-    def test_restore_brings_videos_back(self):
-        menu.install_backgrounds(self.game, self.images(), self.log)
+    def test_restore_returns_the_game_to_its_exact_original_state(self):
+        images = self.images()
+        before = snapshot(self.game)
+        self.assertTrue(menu.install_backgrounds(self.game, images, self.log))
+        self.assertEqual(menu.status(self.game)['videos_hidden'], 5)
         self.assertTrue(menu.restore(self.game, self.log))
-        for slot in menu.SLOTS:
-            self.assertTrue(os.path.isfile(os.path.join(
-                self.media, 'l4d2_background%s.bik' % slot)))
-            self.assertFalse(os.path.exists(os.path.join(
-                self.console, 'background%s.vtf' % slot)))
+        self.assertEqual(snapshot(self.game), before)
         self.assertFalse(menu.status(self.game)['installed'])
+        self.assertEqual(registry(menu.state_path()), {})
+        self.assertFalse(os.path.exists(menu.backup_dir(self.game)))
 
     def test_game_status_error_does_not_modify(self):
-        before = sorted(os.listdir(self.media))
+        images = self.images()
+        before = snapshot(self.game)
         with mock.patch('l4d2_menu.l4d2_running', side_effect=GameStatusError('sin /proc')):
-            self.assertFalse(menu.install_backgrounds(
-                self.game, self.images(), self.log))
-        self.assertEqual(sorted(os.listdir(self.media)), before)
+            self.assertFalse(menu.install_backgrounds(self.game, images, self.log))
+        self.assertEqual(snapshot(self.game), before)
+
+    def test_install_without_videos_leaves_a_consistent_state(self):
+        shutil.rmtree(self.media)
+        images = self.images()
+        before = snapshot(self.game)
+        self.assertTrue(menu.install_backgrounds(self.game, images, self.log))
+        self.assertTrue(os.path.isfile(os.path.join(self.console, 'background01.vtf')))
+        self.assertEqual(menu.status(self.game)['videos_hidden'], 0)
+        self.assertTrue(menu.restore(self.game, self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(menu.state_path()), {})
+
+    def test_install_outside_a_game_folder_touches_nothing(self):
+        images = self.images()
+        shutil.rmtree(self.content)
+        before = snapshot(self.game)
+        self.assertFalse(menu.install_backgrounds(self.game, images, self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(menu.state_path()), {})
+
+    def test_unreadable_image_touches_nothing(self):
+        good = self.images()[0]
+        bad = os.path.join(self.game, 'roto.png')
+        with open(bad, 'wb') as file:
+            file.write(b'esto no es una imagen')
+        before = snapshot(self.game)
+        self.assertFalse(menu.install_backgrounds(self.game, [good, bad], self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(menu.state_path()), {})
+
+    def test_write_failure_midway_rolls_everything_back(self):
+        images = self.images()
+        before = snapshot(self.game)
+        real = storage.atomic_write_bytes
+        calls = []
+
+        def flaky(path, data):
+            calls.append(path)
+            if len(calls) == 4:
+                raise OSError(28, 'No space left on device')
+            return real(path, data)
+
+        with mock.patch('l4d2_storage.atomic_write_bytes', side_effect=flaky):
+            self.assertFalse(menu.install_backgrounds(self.game, images, self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(menu.state_path()), {})
+
+    def test_failure_while_setting_videos_aside_puts_them_back(self):
+        images = self.images()
+        before = snapshot(self.game)
+        real = os.remove
+        failed = []
+
+        def flaky(path, *args, **kwargs):
+            if os.path.basename(path) == 'l4d2_background03.bik' and not failed:
+                failed.append(path)
+                raise PermissionError(13, 'Permission denied')
+            return real(path, *args, **kwargs)
+
+        with mock.patch('os.remove', side_effect=flaky):
+            self.assertFalse(menu.install_backgrounds(self.game, images, self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(menu.state_path()), {})
+
+    def test_reinstalling_keeps_the_original_videos_recoverable(self):
+        first, second = self.images()
+        before = snapshot(self.game)
+        self.assertTrue(menu.install_backgrounds(self.game, [first], self.log))
+        self.assertTrue(menu.install_backgrounds(self.game, [second], self.log))
+        self.assertEqual(menu.status(self.game)['videos_hidden'], 5)
+        self.assertTrue(menu.restore(self.game, self.log))
+        self.assertEqual(snapshot(self.game), before)
+
+    def test_restore_cleans_files_left_in_the_game_root_by_older_versions(self):
+        images = self.images()
+        before = snapshot(self.game)
+        legacy = os.path.join(self.game, 'materials', 'console')
+        os.makedirs(legacy)
+        created = []
+        for slot in menu.SLOTS:
+            for suffix in ('', '_widescreen'):
+                for extension in ('vtf', 'vmt'):
+                    name = 'background%s%s.%s' % (slot, suffix, extension)
+                    with open(os.path.join(legacy, name), 'wb') as file:
+                        file.write(b'x')
+                    created.append(name)
+        with open(menu.state_path(), 'w', encoding='utf-8') as file:
+            json.dump({menu._game_key(self.game): {
+                'created': created, 'moved': [], 'images': [os.path.basename(images[0])]}}, file)
+        self.assertTrue(menu.restore(self.game, self.log))
+        self.assertEqual(snapshot(self.game), before)
+        self.assertEqual(registry(menu.state_path()), {})
+
+    def test_restore_reports_a_missing_backup_and_still_cleans_up(self):
+        menu.install_backgrounds(self.game, self.images(), self.log)
+        shutil.rmtree(menu.backup_dir(self.game))
+        messages = []
+        self.assertFalse(menu.restore(self.game, messages.append))
+        self.assertTrue(any('l4d2_background01.bik' in message for message in messages))
+        self.assertFalse(os.path.exists(os.path.join(self.console, 'background01.vtf')))
+        self.assertEqual(registry(menu.state_path()), {})
+
+    def test_restore_does_not_put_back_a_corrupt_backup(self):
+        menu.install_backgrounds(self.game, self.images(), self.log)
+        with open(os.path.join(menu.backup_dir(self.game), 'l4d2_background02.bik'), 'wb') as file:
+            file.write(b'corrupto')
+        self.assertFalse(menu.restore(self.game, self.log))
+        self.assertFalse(os.path.exists(os.path.join(self.media, 'l4d2_background02.bik')))
+        self.assertTrue(os.path.isfile(os.path.join(self.media, 'l4d2_background01.bik')))
+
+
+class RestoreAllTests(GameFixture):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch('l4d2_core.l4d2_running', return_value=False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with open(os.path.join(self.cfg, 'autoexec.cfg'), 'w') as file:
+            file.write('echo "mio"\n')
+        self.images_ = self.images()
+        sprays.create_spray(self.images_[0], 'test')
+        self.before = snapshot(self.game)
+        self.assertTrue(menu.install_backgrounds(self.game, self.images_, self.log))
+        self.assertTrue(sprays.install_spray(self.game, 'test', self.log))
+        self.assertTrue(tools.set_values(self.game, {'cl_crosshair_red': '0'}, self.log))
+
+    def test_restore_all_undoes_menu_spray_and_autoexec(self):
+        import main as app
+        self.assertTrue(app.restore_all_changes(self.game, self.log))
+        self.assertEqual(snapshot(self.game), self.before)
+
+    def test_restore_all_keeps_going_when_one_step_fails(self):
+        import main as app
+        with mock.patch.object(app.core, 'restore', side_effect=RuntimeError('boom')):
+            self.assertFalse(app.restore_all_changes(self.game, self.log))
+        self.assertEqual(snapshot(self.game), self.before)
 
 
 class CliTests(unittest.TestCase):
