@@ -10,7 +10,12 @@
 > `steamapps/workshop/content/550`.
 > Ver `NOTICE.md` para el detalle de autoria y licencia.
 
-**Version actual: 2.3.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+**Version actual: 2.3.1.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+
+## Novedades de 2.3.1: auto-actualizador sin depender de la API
+
+* Si la API de GitHub rechaza la consulta (la cuota anónima se agota con facilidad en IPs compartidas), el auto-actualizador ya no responde «La release no tiene un archivo para Linux»: deduce la URL de `l4d2-loader-linux-X.Y.zip` a partir de la versión de la release y lo descarga igualmente.
+* La 2.3 y anteriores no traen este arreglo: si tu cuota está agotada, baja el zip de la release a mano (o `git pull`) esa primera vez.
 
 ## Novedades de 2.3: sprays y fondo del menú que sí se ven
 
@@ -193,6 +198,7 @@ python main.py
 * **Ejecutable compilado**: no se actualiza en sitio; el botón abre la página de la release. Baja `l4d2-loader-linux-vX.Y.tar.gz`, descomprime y ejecuta `L4D2 Mod Loader`.
 * **A mano**: `git pull` (o descomprime el zip de la release sobre la carpeta) y lanza `./run-linux.sh`, que instala las dependencias nuevas si faltan.
 * Si tras actualizar **desde la 2.2** sin reiniciar desde la app `./run-linux.sh` da «Permission denied», ejecuta `chmod +x *.sh` una vez: el actualizador de la 2.2 no conservaba el permiso de ejecución (desde la 2.3 sí, y la app lo repara al arrancar).
+* Si la consulta a la API de GitHub falla por límite de cuota, desde la 2.3.1 la app deduce el zip a partir de la versión de la release y actualiza igualmente.
 
 ## Compilar el `.exe`
 

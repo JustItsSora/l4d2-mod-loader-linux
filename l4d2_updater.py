@@ -102,7 +102,13 @@ def fetch_latest_release():
     match = re.search(r"/releases/tag/([^/?#]+)", final_url)
     if not match:
         return None
-    return {"tag_name": match.group(1), "assets": [], "body": "",
+    tag = match.group(1)
+    name = "%s-%s.zip" % (ASSET_PREFIX, tag.lstrip("v"))
+    # La API anonima se agota en IPs compartidas; esta URL no pasa por ella.
+    # shortcut: el nombre del zip se deduce del tag; si la release no lo trae, la descarga falla con un error legible.
+    asset = {"name": name, "size": 0, "browser_download_url":
+             "https://github.com/%s/releases/download/%s/%s" % (REPO_SLUG, tag, name)}
+    return {"tag_name": tag, "assets": [asset], "body": "",
             "html_url": final_url}
 
 

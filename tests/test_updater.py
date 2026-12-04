@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from unittest import mock
 
@@ -89,6 +90,23 @@ class FetchTests(unittest.TestCase):
         with mock.patch.object(updater, "_request", side_effect=request):
             release = updater.fetch_latest_release()
         self.assertEqual(release["tag_name"], "v1.4")
+
+    def test_fallback_offers_the_zip_so_updates_work_without_the_api(self):
+        # La API anonima se agota en IPs compartidas (403): el respaldo web debe bastar para actualizar.
+        def request(url, accept=None, timeout=None):
+            if "api.github.com" in url:
+                raise urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+            return FakeResponse(b"", url="https://github.com/x/releases/tag/v1.4")
+
+        with mock.patch.object(updater, "_request", side_effect=request):
+            release = updater.fetch_latest_release()
+        asset = updater.find_asset(release)
+        self.assertIsNotNone(asset)
+        self.assertEqual(asset["name"], "l4d2-loader-linux-1.4.zip")
+        self.assertEqual(
+            asset["browser_download_url"],
+            "https://github.com/%s/releases/download/v1.4/l4d2-loader-linux-1.4.zip"
+            % updater.REPO_SLUG)
 
     def test_fetch_returns_none_without_network(self):
         def request(url, accept=None, timeout=None):
