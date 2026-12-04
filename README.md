@@ -186,8 +186,13 @@ Si la app no detecta tu instalación, usa **Buscar ruta** y selecciona una de es
 ## Ejecutar desde código fuente
 
 ```bash
-git clone https://github.com/SOYmenchowey/l4d2-loader-mod-versus.git
-cd l4d2-loader-mod-versus
+git clone https://github.com/JustItsSora/l4d2-mod-loader-linux.git
+cd l4d2-mod-loader-linux
+```
+
+En Linux lanza `./run-linux.sh`: crea `.venv`, instala `requirements.txt` y arranca la app (en Bazzite, `./install-bazzite.sh`; ver [Linux](#linux)). En Windows:
+
+```bash
 pip install -r requirements.txt
 python main.py
 ```
