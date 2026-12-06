@@ -151,3 +151,27 @@ def pick_files_native(title="Seleccionar archivo", multiple=False, extensions=No
         if res is not None:
             return res
     return None
+
+
+def pick_directory_native(title="Seleccionar carpeta", initial_dir=None):
+    """Selector de carpeta fallback para Linux/Bazzite (zenity / kdialog / host)."""
+    if IS_WINDOWS:
+        return None
+    start = initial_dir if (initial_dir and os.path.isdir(initial_dir)) else os.path.expanduser("~")
+    zenity_args = ["--file-selection", "--directory", "--title=" + str(title),
+                   "--filename=" + start.rstrip("/") + "/"]
+    kdialog_args = ["--getexistingdirectory", start, "--title", str(title)]
+    candidates = []
+    if shutil.which("zenity"):
+        candidates.append(["zenity"] + zenity_args)
+    if shutil.which("kdialog"):
+        candidates.append(["kdialog"] + kdialog_args)
+    if _is_inside_container() and shutil.which("distrobox-host-exec"):
+        host_exec = shutil.which("distrobox-host-exec")
+        candidates.append([host_exec, "zenity"] + zenity_args)
+        candidates.append([host_exec, "kdialog"] + kdialog_args)
+    for cmd in candidates:
+        res = _run_picker_cmd(cmd)
+        if res is not None:
+            return res[0] if res else ""
+    return None

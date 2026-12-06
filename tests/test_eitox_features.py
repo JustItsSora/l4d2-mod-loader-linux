@@ -353,6 +353,23 @@ class ToolsTests(Fixture):
             self.assertFalse(tools.set_binds(self.game, ['bind "t" "impulse 201"'], self.log))
         self.assertEqual(open(self.autoexec, 'rb').read(), before)
 
+    def test_autoexec_presets_apply_and_restore(self):
+        before = open(self.autoexec, 'rb').read()
+        preset = tools.autoexec_preset('versus_comp')
+        self.assertEqual(preset.get('cl_cmdrate'), '100')
+        self.assertTrue(tools.set_values(self.game, preset, self.log))
+        self.assertEqual(tools.read_values(self.game).get('cl_interp'), '0')
+        self.assertTrue(tools.restore(self.game, self.log))
+        self.assertEqual(open(self.autoexec, 'rb').read(), before)
+
+    def test_delete_spray_removes_saved_files(self):
+        path = os.path.join(self.game, 'origen.png')
+        Image.new('RGB', (64, 64), (10, 20, 30)).save(path)
+        sprays.create_spray(path, 'borrarme')
+        self.assertEqual([item['name'] for item in sprays.list_sprays()], ['borrarme'])
+        self.assertTrue(sprays.delete_spray('borrarme'))
+        self.assertEqual(sprays.list_sprays(), [])
+
 
 class GameFixture(Fixture):
     """Instalacion falsa con la disposicion real: todo cuelga de left4dead2/."""

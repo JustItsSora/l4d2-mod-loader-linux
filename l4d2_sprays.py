@@ -106,6 +106,18 @@ def list_sprays():
     return [found[name] for name in sorted(found)]
 
 
+def delete_spray(name):
+    """Elimina un spray guardado de la biblioteca local del loader."""
+    safe = _safe_name(name)
+    removed = False
+    for extension in ('.vtf', '.png'):
+        target = os.path.join(sprays_dir(), safe + extension)
+        if os.path.isfile(target):
+            os.remove(target)
+            removed = True
+    return removed
+
+
 def _remove_background(image, tolerance=36):
     rgb = image.convert('RGB')
     rgba = rgb.convert('RGBA')

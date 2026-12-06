@@ -1,5 +1,6 @@
 import asyncio
 import glob
+import json
 import os
 import tempfile
 import time
@@ -17,7 +18,12 @@ import l4d2_state
 import l4d2_tools
 import l4d2_ui as ui
 import l4d2_updater
-from l4d2_platform import data_base, open_target, pick_files_native
+from l4d2_platform import (
+    data_base,
+    open_target,
+    pick_directory_native,
+    pick_files_native,
+)
 from l4d2_app_config import (
     APP_VERSION,
     DEFAULT_WINDOW_WIDTH,
@@ -1643,17 +1649,23 @@ def main(page: ft.Page):
     def choose_l4d2_path(e=None):
         async def _pick():
             initial = state.get("manual_l4d2_path") or state.get("l4d2") or ""
+            title = ("Selecciona Left 4 Dead 2, left4dead2, "
+                     "addons, workshop o una Steam Library")
+            selected = None
             try:
                 result = folder_picker.get_directory_path(
-                    dialog_title=("Selecciona Left 4 Dead 2, left4dead2, "
-                                  "addons, workshop o una Steam Library"),
+                    dialog_title=title,
                     initial_directory=initial if os.path.isdir(initial) else None,
                 )
                 selected = await result if hasattr(result, "__await__") else result
             except Exception as ex:
                 dbg("folder picker ERR %r" % ex)
-                notify("No se pudo abrir el selector de carpeta.", "err")
-                return
+                selected = await asyncio.to_thread(
+                    pick_directory_native, title,
+                    initial if os.path.isdir(initial) else None)
+                if selected is None:
+                    notify("No se pudo abrir el selector de carpeta.", "err")
+                    return
             if not selected:
                 return
             resolved = core.resolve_l4d2_path(selected)
@@ -2290,13 +2302,26 @@ def main(page: ft.Page):
         frame_cb = ft.Checkbox(label="Marco", value=False)
         saved_column = ft.Column([], spacing=2)
 
+        def delete_saved_spray(name):
+            if l4d2_sprays.delete_spray(name):
+                refresh_saved()
+                notify("Spray eliminado de Mis sprays.", "ok")
+
         def refresh_saved():
             saved_column.controls.clear()
             for spray in l4d2_sprays.list_sprays():
-                saved_column.controls.append(ft.TextButton(
-                    spray["name"],
-                    on_click=lambda ev, name=spray["name"]: track_task(
-                        page.run_task(equip_spray, name))))
+                saved_column.controls.append(ft.Row([
+                    ft.TextButton(
+                        spray["name"],
+                        on_click=lambda ev, name=spray["name"]: track_task(
+                            page.run_task(equip_spray, name))),
+                    ft.IconButton(
+                        icon=ft.Icons.DELETE_OUTLINE,
+                        icon_color=DANGER,
+                        icon_size=16,
+                        tooltip="Eliminar spray guardado",
+                        on_click=lambda ev, name=spray["name"]: delete_saved_spray(name)),
+                ], spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER))
             try:
                 saved_column.update()
             except Exception:
@@ -2439,10 +2464,29 @@ def main(page: ft.Page):
                      ft.dropdown.Option("green", "Verde"),
                      ft.dropdown.Option("red", "Rojo"),
                      ft.dropdown.Option("off", "Apagados")],
-            width=220)
+            width=200)
+        autoexec_preset_dd = ft.Dropdown(
+            label="Preset de autoexec",
+            value="none",
+            options=[ft.dropdown.Option("none", "Solo mira y glows"),
+                     ft.dropdown.Option("versus_comp", "Versus Competitivo (FPS + Red)"),
+                     ft.dropdown.Option("clarity", "Audio y Visibilidad"),
+                     ft.dropdown.Option("rates", "Red básica (rates)")],
+            width=240)
         binds_field = ft.TextField(
             label="Binds (una por línea)", multiline=True, min_lines=3,
-            value='bind "t" "impulse 201"', width=420)
+            value='bind "t" "impulse 201"', width=440)
+
+        def add_useful_binds(ev=None):
+            existing = [line.strip() for line in (binds_field.value or "").splitlines() if line.strip()]
+            for line in l4d2_tools.USEFUL_BINDS:
+                if line not in existing:
+                    existing.append(line)
+            binds_field.value = "\n".join(existing)
+            try:
+                binds_field.update()
+            except Exception:
+                pass
 
         async def apply_tools(ev=None):
             if not state["l4d2"]:
@@ -2454,8 +2498,9 @@ def main(page: ft.Page):
                 rgb = tuple(int(part) for part in color_field.value.split())
                 if len(rgb) != 3 or any(value < 0 or value > 255 for value in rgb):
                     raise ValueError("Color invalido")
-                settings = l4d2_tools.crosshair_settings(
-                    rgb, int(alpha.value or 255), int(thickness.value or 1))
+                settings = l4d2_tools.autoexec_preset(autoexec_preset_dd.value or "none")
+                settings.update(l4d2_tools.crosshair_settings(
+                    rgb, int(alpha.value or 255), int(thickness.value or 1)))
                 settings.update(l4d2_tools.glow_settings(
                     glow_preset.value != "off",
                     'default' if glow_preset.value == 'off' else glow_preset.value))
@@ -2468,7 +2513,7 @@ def main(page: ft.Page):
             except Exception as ex:
                 notify("No se pudo aplicar: %s" % ex, "err")
                 return
-            notify("Mira, glows y binds aplicados." if ok
+            notify("Mira, glows, preset y binds aplicados." if ok
                    else "No se pudieron aplicar las herramientas.",
                    "ok" if ok else "err")
 
@@ -2482,17 +2527,18 @@ def main(page: ft.Page):
                    else "No se pudo restaurar autoexec.cfg.", "ok" if ok else "err")
 
         content = ft.Column([
-            ft.Text("Cambia la mira, los glows y los binds sin borrar tus "
-                    "comandos del autoexec.", size=13, color=TEXT_DIM),
+            ft.Text("Cambia la mira, los glows, presets de rendimiento/red y binds "
+                    "sin borrar tus comandos del autoexec.", size=13, color=TEXT_DIM),
             ft.Row([color_field, thickness, alpha], spacing=8, wrap=True),
-            glow_preset,
+            ft.Row([glow_preset, autoexec_preset_dd], spacing=8, wrap=True),
             binds_field,
             ft.Row([ft.FilledButton(
                 "Aplicar",
                 on_click=lambda e: track_task(page.run_task(apply_tools, e))),
+                    ft.TextButton("Añadir binds útiles", on_click=add_useful_binds),
                     ft.TextButton("Restaurar autoexec", on_click=lambda e: track_task(
                         page.run_task(restore_tools, e)))],
-                   spacing=8),
+                   spacing=8, wrap=True),
         ], spacing=10, tight=True)
         dlg = ft.AlertDialog(
             content=content, modal=True, bgcolor=SURFACE_2,
@@ -3239,6 +3285,51 @@ def main(page: ft.Page):
         show_dlg(dlg)
         animate_display(cnt)
 
+    async def export_preset_json(name):
+        ids = (state["presets"] or {}).get(name)
+        if not ids:
+            notify("El preset está vacío.", "warn")
+            return
+        payload = json.dumps({"name": name, "addons": list(ids)},
+                             ensure_ascii=False, indent=2)
+        if await copy_text_to_clipboard(page, payload, log=dbg):
+            notify("Preset '%s' copiado al portapapeles (JSON)." % name, "ok")
+        else:
+            notify("No se pudo copiar el preset.", "err")
+
+    async def import_preset_json(ev=None):
+        paths = await _pick_paths(
+            spray_picker,
+            allow_multiple=False,
+            file_type=ft.FilePickerFileType.CUSTOM,
+            allowed_extensions=["json", "JSON"],
+            dialog_title="Importar preset (modpack .json)")
+        if not paths:
+            return
+        try:
+            with open(paths[0], encoding="utf-8") as file:
+                data = json.load(file)
+            if isinstance(data, dict) and isinstance(data.get("addons"), list):
+                name = str(data.get("name") or "").strip() or os.path.splitext(
+                    os.path.basename(paths[0]))[0]
+                addons = [str(x) for x in data["addons"] if str(x).strip()]
+            else:
+                raise ValueError("Formato de preset inválido")
+            if not addons:
+                raise ValueError("El preset no tiene addons")
+        except Exception as ex:
+            notify("No se pudo importar el preset: %s" % ex, "err")
+            return
+        previous = dict(state["presets"])
+        state["presets"][name] = addons
+        if not save_config_file("presets.json", state["presets"]):
+            state["presets"] = previous
+            notify("No se pudo guardar el preset importado.", "err")
+            return
+        hide_card()
+        open_presets(None)
+        notify("Preset '%s' importado (%d addons)." % (name, len(addons)), "ok")
+
     def open_presets(e):
         rows = []
         for name, ids in (state["presets"] or {}).items():
@@ -3260,11 +3351,18 @@ def main(page: ft.Page):
                         ft.TextButton("Aplicar",
                                       on_click=lambda ev, n=name: use_preset(n),
                                       style=ft.ButtonStyle(color=ACCENT)),
+                        ft.IconButton(
+                            icon=ft.Icons.CONTENT_COPY,
+                            icon_color=TEXT_DIM,
+                            icon_size=16,
+                            tooltip="Copiar JSON del preset",
+                            on_click=lambda ev, n=name: track_task(
+                                page.run_task(export_preset_json, n))),
                         ft.TextButton("Quitar",
                                       on_click=lambda ev, n=name: remove_preset(n),
                                       style=ft.ButtonStyle(color=DANGER)),
                     ],
-                    spacing=8,
+                    spacing=6,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,
                 ),
                 padding=ft.Padding.symmetric(horizontal=12, vertical=9),
@@ -3330,13 +3428,20 @@ def main(page: ft.Page):
                         padding=6,
                     ),
                     tf,
-                    ft.FilledButton(
-                        "Guardar selección (%d)" % len(state["selected_ids"]),
-                        icon=ft.Icons.SAVE_OUTLINED,
-                        on_click=lambda ev: save_preset(tf),
-                        disabled=not state["selected_ids"],
-                        style=ft.ButtonStyle(bgcolor=ACCENT, color=BG,
-                                             shape=ft.RoundedRectangleBorder(radius=8))),
+                    ft.Row([
+                        ft.FilledButton(
+                            "Guardar selección (%d)" % len(state["selected_ids"]),
+                            icon=ft.Icons.SAVE_OUTLINED,
+                            on_click=lambda ev: save_preset(tf),
+                            disabled=not state["selected_ids"],
+                            style=ft.ButtonStyle(bgcolor=ACCENT, color=BG,
+                                                 shape=ft.RoundedRectangleBorder(radius=8))),
+                        ft.TextButton(
+                            "Importar JSON",
+                            icon=ft.Icons.UPLOAD_FILE,
+                            on_click=lambda ev: track_task(
+                                page.run_task(import_preset_json, ev))),
+                    ], spacing=8, wrap=True),
                 ],
                 spacing=12,
                 tight=True,

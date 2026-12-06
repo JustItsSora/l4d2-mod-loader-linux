@@ -280,3 +280,45 @@ def glow_settings(enabled=True, preset='default'):
         'cl_glow_survivor_health_high_colorblind_b': rgb[2],
     })
     return values
+
+
+AUTOEXEC_PRESETS = {
+    'none': {},
+    'versus_comp': {
+        'cl_interp': '0',
+        'cl_interp_ratio': '0',
+        'cl_cmdrate': '100',
+        'cl_updaterate': '100',
+        'rate': '100000',
+        'mat_monitorgamma': '1.6',
+        'cl_ragdoll_limit': '0',
+        'dsp_enhance_stereo': '1',
+        'snd_mixahead': '0.05',
+    },
+    'clarity': {
+        'dsp_enhance_stereo': '1',
+        'snd_mixahead': '0.05',
+        'mat_monitorgamma': '1.6',
+        'cl_viewmodelfovsurvivor': '70',
+        'net_graph': '1',
+    },
+    'rates': {
+        'cl_interp': '0',
+        'cl_interp_ratio': '0',
+        'cl_cmdrate': '100',
+        'cl_updaterate': '100',
+        'rate': '100000',
+    },
+}
+
+USEFUL_BINDS = (
+    'bind "t" "impulse 201"',
+    'bind "k" "kill"',
+    'bind "n" "toggle net_graph 0 1"',
+    'bind "f10" "disconnect"',
+)
+
+
+def autoexec_preset(name='none'):
+    """Devuelve un diccionario de cvars seguras para autoexec.cfg segun el preset."""
+    return dict(AUTOEXEC_PRESETS.get(name, {}))
