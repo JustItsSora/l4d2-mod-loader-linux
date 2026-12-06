@@ -179,6 +179,65 @@ def validate_vtf(path):
             'version': (major, minor), 'format': VTF_FORMATS[fmt][0]}
 
 
+def _rgb565(r, g, b):
+    return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+
+
+def _unpack565(c):
+    r = ((c >> 11) & 31) * 255 // 31
+    g = ((c >> 5) & 63) * 255 // 63
+    b = (c & 31) * 255 // 31
+    return r, g, b
+
+
+def _encode_dxt(image, has_alpha):
+    """Comprime RGBA a bloques DXT1 o DXT5 cuando Pillow no soporta escribir DXT."""
+    width, height = image.size
+    pixels = image.convert('RGBA').load()
+    out = bytearray()
+    for by in range(0, height, 4):
+        for bx in range(0, width, 4):
+            block = [pixels[min(bx + x, width - 1), min(by + y, height - 1)]
+                     for y in range(4) for x in range(4)]
+            if has_alpha:
+                alphas = [p[3] for p in block]
+                a0, a1 = max(alphas), min(alphas)
+                if a0 == a1:
+                    out.extend((a0, a1, 0, 0, 0, 0, 0, 0))
+                else:
+                    palette_a = [a0, a1] + [((6 - k) * a0 + k * a1) // 7 for k in range(1, 7)]
+                    bits = 0
+                    for idx, a in enumerate(alphas):
+                        best = min(range(8), key=lambda k: abs(palette_a[k] - a))
+                        bits |= best << (idx * 3)
+                    out.extend((a0, a1))
+                    out.extend(bits.to_bytes(6, 'little'))
+            rgbs = [(p[0], p[1], p[2]) for p in block]
+            c_max = max(rgbs, key=lambda c: c[0] * 30 + c[1] * 59 + c[2] * 11)
+            c_min = min(rgbs, key=lambda c: c[0] * 30 + c[1] * 59 + c[2] * 11)
+            c0 = _rgb565(*c_max)
+            c1 = _rgb565(*c_min)
+            if c0 < c1:
+                c0, c1 = c1, c0
+            p0 = _unpack565(c0)
+            p1 = _unpack565(c1)
+            if c0 == c1:
+                out.extend(struct.pack('<HHI', c0, c1, 0))
+            else:
+                palette = [
+                    p0,
+                    p1,
+                    tuple((2 * p0[i] + p1[i]) // 3 for i in range(3)),
+                    tuple((p0[i] + 2 * p1[i]) // 3 for i in range(3)),
+                ]
+                bits = 0
+                for idx, rgb in enumerate(rgbs):
+                    best = min(range(4), key=lambda k: sum((rgb[i] - palette[k][i]) ** 2 for i in range(3)))
+                    bits |= best << (idx * 2)
+                out.extend(struct.pack('<HHI', c0, c1, bits))
+    return bytes(out)
+
+
 def write_animated_vtf(path, frames):
     if not frames or len(frames) > MAX_GIF_FRAMES:
         raise ValueError('El GIF debe tener entre 1 y %d fotogramas.'
@@ -195,6 +254,7 @@ def write_animated_vtf(path, frames):
         images.append(image)
     has_alpha = any(image.getextrema()[3][0] < 255 for image in images)
     fmt = DXT5 if has_alpha else DXT1
+    expected_len = _level_bytes(fmt, SPRAY_SIZE, SPRAY_SIZE)
     sample = images[0].convert('RGB').resize((16, 16), Image.BOX).tobytes()
     reflectivity = tuple(sum(sample[channel::3]) / (256.0 * 255.0)
                          for channel in range(3))
@@ -204,9 +264,16 @@ def write_animated_vtf(path, frames):
         *reflectivity, 1.0, fmt, 1, 0xFFFFFFFF, 0, 0, 1).ljust(80, b'\0')
     parts = [header]
     for image in images:
-        buffer = io.BytesIO()
-        image.save(buffer, 'DDS', pixel_format='DXT5' if has_alpha else 'DXT1')
-        parts.append(buffer.getvalue()[128:])   # sin cabecera DDS; fila superior primero, como el VTF
+        payload = b''
+        try:
+            buffer = io.BytesIO()
+            image.save(buffer, 'DDS', pixel_format='DXT5' if has_alpha else 'DXT1')
+            payload = buffer.getvalue()[128:]   # sin cabecera DDS; fila superior primero, como el VTF
+        except Exception:
+            payload = b''
+        if len(payload) != expected_len:
+            payload = _encode_dxt(image, has_alpha)
+        parts.append(payload)
     data = b''.join(parts)
     if len(data) > MAX_SPRAY_BYTES:
         raise ValueError('El spray animado supera 512 KB; usa menos fotogramas.')

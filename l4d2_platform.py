@@ -94,3 +94,60 @@ def open_target(target):
         raise OSError("No se encontro xdg-open")
     cmd = [opener, target] if opener.endswith("xdg-open") else [opener, "open", target]
     _spawn(cmd)
+
+
+def _run_picker_cmd(cmd):
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              text=True, timeout=180)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode == 0:
+        return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    if proc.returncode == 1:
+        return []   # usuario cancelo
+    return None
+
+
+def pick_files_native(title="Seleccionar archivo", multiple=False, extensions=None):
+    """Selector de archivos fallback para Linux/Bazzite (zenity / kdialog / host).
+
+    Devuelve lista de rutas (vacia si el usuario cancela) o None si no hay selector.
+    """
+    if IS_WINDOWS:
+        return None
+    exts = []
+    for ext in (extensions or ()):
+        clean = str(ext).lstrip(".").strip()
+        if clean:
+            exts.extend(["*." + clean.lower(), "*." + clean.upper()])
+
+    zenity_args = ["--file-selection", "--title=" + str(title)]
+    if multiple:
+        zenity_args.extend(["--multiple", "--separator=\n"])
+    if exts:
+        zenity_args.append("--file-filter=Archivos compatibles | " + " ".join(exts))
+        zenity_args.append("--file-filter=Todos los archivos | *")
+
+    kdialog_args = ["--getopenfilename", os.path.expanduser("~")]
+    if exts:
+        kdialog_args.append(" ".join(exts) + " | Archivos compatibles")
+    if multiple:
+        kdialog_args.extend(["--multiple", "--separate-output"])
+    kdialog_args.extend(["--title", str(title)])
+
+    candidates = []
+    if shutil.which("zenity"):
+        candidates.append(["zenity"] + zenity_args)
+    if shutil.which("kdialog"):
+        candidates.append(["kdialog"] + kdialog_args)
+    if _is_inside_container() and shutil.which("distrobox-host-exec"):
+        host_exec = shutil.which("distrobox-host-exec")
+        candidates.append([host_exec, "zenity"] + zenity_args)
+        candidates.append([host_exec, "kdialog"] + kdialog_args)
+
+    for cmd in candidates:
+        res = _run_picker_cmd(cmd)
+        if res is not None:
+            return res
+    return None

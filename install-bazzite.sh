@@ -7,9 +7,9 @@
 # ║                                                                    ║
 # ║  Qué hace:                                                        ║
 # ║   1. Crea un contenedor Distrobox (l4d2-loader) con Fedora         ║
-# ║   2. Instala Python, GTK3, mpv y utilidades dentro del contenedor  ║
-# ║   3. Crea el entorno virtual (.venv) e instala Flet                ║
-# ║   4. Genera un .desktop que lanza la app desde el contenedor       ║
+# ║   2. Instala Python, GTK3, zenity, mpv y utilidades en el contenedor║
+# ║   3. Crea el entorno virtual (.venv) e instala requirements.txt    ║
+# ║   4. Genera launch-bazzite.sh y el .desktop para el menú           ║
 # ║   5. Todo sin tocar el sistema inmutable del host                  ║
 # ╚══════════════════════════════════════════════════════════════════════╝
 set -euo pipefail
@@ -62,29 +62,40 @@ fi
 info "Instalando dependencias en el contenedor (puede tardar la primera vez)..."
 distrobox enter "$CONTAINER_NAME" -- bash -c '
   set -eo pipefail
-  echo "[*] Instalando paquetes del sistema..."
-  if ! sudo dnf install -y \
+  echo "[*] Instalando paquetes base del sistema..."
+  sudo dnf install -y \
     python3 \
     python3-pip \
     python3-devel \
     gtk3 \
-    mpv-libs \
     wl-clipboard \
     xclip \
     xdg-utils \
+    zenity \
     libappindicator-gtk3 \
     webkit2gtk4.1 \
-    2>&1 | tail -5; then
-    echo "[✗] dnf no pudo instalar los paquetes. Si el error menciona mpv-libs,"
-    echo "    activa RPM Fusion Free dentro del contenedor y repite ./install-bazzite.sh"
-    exit 1
+    mesa-dri-drivers \
+    mesa-libEGL \
+    libepoxy \
+    2>&1 | tail -5
+
+  if ! ldconfig -p 2>/dev/null | grep -qF "libmpv.so"; then
+    echo "[*] Habilitando RPM Fusion Free para mpv-libs..."
+    FEDORA_VER="$(rpm -E %fedora 2>/dev/null || true)"
+    if [ -n "$FEDORA_VER" ]; then
+      sudo dnf install -y \
+        "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${FEDORA_VER}.noarch.rpm" \
+        2>&1 | tail -3 || true
+    fi
+    sudo dnf install -y mpv-libs 2>&1 | tail -3 || \
+      echo "[!] Aviso: no se pudo instalar mpv-libs; la app intentara arrancar igualmente."
   fi
   echo "[✓] Paquetes instalados."
 '
 ok "Dependencias del sistema instaladas."
 
-# ─── Crear venv e instalar Flet ─────────────────────────────────────
-info "Creando entorno virtual e instalando Flet..."
+# ─── Crear venv e instalar dependencias Python ──────────────────────
+info "Creando entorno virtual e instalando dependencias (requirements.txt)..."
 distrobox enter "$CONTAINER_NAME" -- bash -c "
   set -eo pipefail
   cd '$SCRIPT_DIR'
@@ -92,7 +103,8 @@ distrobox enter "$CONTAINER_NAME" -- bash -c "
     python3 -m venv .venv
     echo '[✓] Entorno virtual creado.'
   fi
-  .venv/bin/python -m pip install -r requirements.txt 2>&1 | tail -3
+  .venv/bin/python -m pip install --upgrade pip 2>&1 | tail -1 || true
+  .venv/bin/python -m pip install -r requirements.txt 2>&1 | tail -5
   echo '[✓] Dependencias instaladas (requirements.txt).'
 "
 ok "Entorno virtual listo."
@@ -104,26 +116,52 @@ cat > "$LAUNCHER" << LAUNCH_EOF
 # Lanzador para Bazzite: ejecuta el loader dentro del contenedor Distrobox.
 # Generado por install-bazzite.sh — no editar a mano.
 SCRIPT_DIR="\$(cd "\$(dirname "\$(readlink -f "\$0")")" && pwd)"
-
-# Workaround para errores GTK en Wayland puro
-export GDK_BACKEND=\${GDK_BACKEND:-x11}
+LOG_DIR="\${XDG_DATA_HOME:-\$HOME/.local/share}/L4D2ModLoader"
+LOG_FILE="\$LOG_DIR/launch.log"
+mkdir -p "\$LOG_DIR"
 
 if ! command -v distrobox &>/dev/null; then
-  echo "[!] No se encontro distrobox."
+  echo "[!] No se encontro distrobox." | tee -a "\$LOG_FILE"
   exit 1
 fi
 
 if ! distrobox list 2>/dev/null | grep -qwF -- "$CONTAINER_NAME"; then
-  echo "[!] El contenedor '$CONTAINER_NAME' no existe."
-  echo "    Ejecuta primero:  ./install-bazzite.sh"
+  echo "[!] El contenedor '$CONTAINER_NAME' no existe. Ejecuta ./install-bazzite.sh" | tee -a "\$LOG_FILE"
   exit 1
 fi
 
-exec distrobox enter "$CONTAINER_NAME" -- bash -c "
-  cd '\$SCRIPT_DIR'
-  export GDK_BACKEND=\${GDK_BACKEND:-x11}
-  exec .venv/bin/python main.py \"\\\$@\"
-" -- "\$@"
+# En Wayland dejamos que GTK pruebe wayland primero y caiga a x11 si hace falta.
+if [ -n "\${WAYLAND_DISPLAY:-}" ]; then
+  export GDK_BACKEND="\${GDK_BACKEND:-wayland,x11}"
+else
+  export GDK_BACKEND="\${GDK_BACKEND:-x11}"
+fi
+
+if [ -t 1 ]; then
+  exec distrobox enter "$CONTAINER_NAME" -- bash -c "
+    cd '\$SCRIPT_DIR'
+    export GDK_BACKEND='\$GDK_BACKEND'
+    exec .venv/bin/python main.py \"\\\$@\"
+  " -- "\$@"
+else
+  distrobox enter "$CONTAINER_NAME" -- bash -c "
+    cd '\$SCRIPT_DIR'
+    export GDK_BACKEND='\$GDK_BACKEND'
+    exec .venv/bin/python main.py \"\\\$@\"
+  " -- "\$@" >>"\$LOG_FILE" 2>&1
+  rc=\$?
+  if [ \$rc -ne 0 ]; then
+    msg="No se pudo abrir L4D2 Mod Loader (código \$rc). Revisa: \$LOG_FILE"
+    if command -v zenity &>/dev/null; then
+      zenity --error --text="\$msg" 2>/dev/null || true
+    elif command -v kdialog &>/dev/null; then
+      kdialog --error "\$msg" 2>/dev/null || true
+    elif command -v notify-send &>/dev/null; then
+      notify-send "L4D2 Mod Loader" "\$msg" 2>/dev/null || true
+    fi
+  fi
+  exit \$rc
+fi
 LAUNCH_EOF
 chmod +x "$LAUNCHER"
 ok "Lanzador creado: launch-bazzite.sh"

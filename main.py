@@ -17,7 +17,7 @@ import l4d2_state
 import l4d2_tools
 import l4d2_ui as ui
 import l4d2_updater
-from l4d2_platform import data_base, open_target
+from l4d2_platform import data_base, open_target, pick_files_native
 from l4d2_app_config import (
     APP_VERSION,
     DEFAULT_WINDOW_WIDTH,
@@ -2243,6 +2243,36 @@ def main(page: ft.Page):
             return False
         return True
 
+    async def _pick_paths(picker, *, allow_multiple=False,
+                          file_type=ft.FilePickerFileType.ANY,
+                          allowed_extensions=None, dialog_title=""):
+        try:
+            kwargs = {
+                "allow_multiple": allow_multiple,
+                "file_type": file_type,
+                "dialog_title": dialog_title,
+            }
+            if allowed_extensions is not None:
+                kwargs["allowed_extensions"] = allowed_extensions
+            result = picker.pick_files(**kwargs)
+            files = await result if hasattr(result, "__await__") else result
+            if files is not None:
+                return [getattr(item, "path", "") for item in files
+                        if getattr(item, "path", "")]
+        except Exception as ex:
+            dbg("file picker ERR %r" % ex)
+        native = await asyncio.to_thread(
+            pick_files_native, dialog_title, allow_multiple, allowed_extensions)
+        return native
+
+    def _capture_log(errors):
+        def _log(msg):
+            debug_log(msg)
+            text = str(msg or "").strip()
+            if text.startswith("[!]"):
+                errors.append(text[3:].strip())
+        return _log
+
     spray_picker = ft.FilePicker()
     try:
         page.services.append(spray_picker)
@@ -2253,9 +2283,11 @@ def main(page: ft.Page):
         selected = {"path": None}
         name_field = ft.TextField(label="Nombre", width=360, hint_text="mi_spray")
         text_field = ft.TextField(label="Texto del spray", width=360)
+        path_field = ft.TextField(
+            label="Archivo (PNG, JPG, GIF o VTF)", width=360,
+            hint_text="Elige un archivo o pega su ruta aquí")
         remove_bg = ft.Checkbox(label="Quitar fondo", value=False)
         frame_cb = ft.Checkbox(label="Marco", value=False)
-        source_text = ft.Text("Ninguna imagen seleccionada", size=12, color=TEXT_DIM)
         saved_column = ft.Column([], spacing=2)
 
         def refresh_saved():
@@ -2270,42 +2302,49 @@ def main(page: ft.Page):
             except Exception:
                 pass
 
+        def _sync_source(path):
+            selected["path"] = path
+            if path and not name_field.value:
+                name_field.value = os.path.splitext(os.path.basename(path))[0]
+
+        def on_path_change(ev):
+            _sync_source((path_field.value or "").strip().strip('"').strip("'"))
+
+        path_field.on_change = on_path_change
+
         async def pick_image(ev=None):
+            exts = ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'vtf', 'webp',
+                    'PNG', 'JPG', 'JPEG', 'BMP', 'GIF', 'VTF', 'WEBP']
+            paths = await _pick_paths(
+                spray_picker,
+                allow_multiple=False,
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=exts,
+                dialog_title="Elige imagen, GIF o VTF para el spray")
+            if paths is None:
+                notify("No se pudo abrir el selector; pega la ruta del archivo abajo.", "err")
+                return
+            if not paths:
+                return
+            path_field.value = paths[0]
+            _sync_source(paths[0])
             try:
-                result = spray_picker.pick_files(
-                    allow_multiple=False,
-                    file_type=ft.FilePickerFileType.CUSTOM,
-                    allowed_extensions=['png', 'jpg', 'jpeg', 'bmp',
-                                        'gif', 'vtf'],
-                    dialog_title="Elige imagen, GIF o VTF para el spray")
-                files = await result if hasattr(result, "__await__") else result
-            except Exception as ex:
-                dbg("spray picker ERR %r" % ex)
-                notify("No se pudo abrir el selector de imagen.", "err")
-                return
-            if not files:
-                return
-            selected["path"] = getattr(files[0], "path", None)
-            if not selected["path"]:
-                return
-            source_text.value = os.path.basename(selected["path"])
-            if not name_field.value:
-                name_field.value = os.path.splitext(source_text.value)[0]
-            try:
-                source_text.update()
+                path_field.update()
                 name_field.update()
             except Exception:
                 pass
 
         async def create_spray(ev=None):
-            if not selected["path"]:
-                notify("Elige una imagen primero.", "warn")
+            src = (selected["path"] or path_field.value or "").strip().strip('"').strip("'")
+            if not src:
+                notify("Elige una imagen o VTF primero.", "warn")
                 return
             if not await require_game_closed():
                 return
+            spray_name = (name_field.value or "").strip() or os.path.splitext(os.path.basename(src))[0]
             try:
                 await asyncio.to_thread(
-                    l4d2_sprays.create_spray, selected["path"], name_field.value,
+                    l4d2_sprays.create_spray, src, spray_name,
                     remove_bg.value, text_field.value, frame_cb.value)
             except Exception as ex:
                 notify("No se pudo crear el spray: %s" % ex, "err")
@@ -2319,27 +2358,51 @@ def main(page: ft.Page):
                 return
             if not await require_game_closed():
                 return
+            target_name = (name or "").strip()
+            src = (selected["path"] or path_field.value or "").strip().strip('"').strip("'")
+            if not target_name and src:
+                target_name = os.path.splitext(os.path.basename(src))[0]
+                name_field.value = target_name
+            if not target_name:
+                notify("Elige o escribe un nombre de spray primero.", "warn")
+                return
+            safe = l4d2_sprays._safe_name(target_name)
+            saved_names = {item["name"] for item in l4d2_sprays.list_sprays()}
+            if safe not in saved_names and src and os.path.isfile(src):
+                try:
+                    await asyncio.to_thread(
+                        l4d2_sprays.create_spray, src, target_name,
+                        remove_bg.value, text_field.value, frame_cb.value)
+                    refresh_saved()
+                except Exception as ex:
+                    notify("No se pudo preparar el spray: %s" % ex, "err")
+                    return
+            errors = []
             ok = await asyncio.to_thread(
-                l4d2_sprays.install_spray, state["l4d2"], name, debug_log)
+                l4d2_sprays.install_spray, state["l4d2"], target_name, _capture_log(errors))
             notify("Spray equipado en el juego." if ok
-                   else "No se pudo equipar el spray.", "ok" if ok else "err")
+                   else (errors[-1] if errors else "No se pudo equipar el spray."),
+                   "ok" if ok else "err")
 
         async def remove_spray(ev=None):
             if not state["l4d2"]:
                 notify("No se encontró L4D2.", "warn")
                 return
+            errors = []
             ok = await asyncio.to_thread(
-                l4d2_sprays.uninstall_spray, state["l4d2"], debug_log)
+                l4d2_sprays.uninstall_spray, state["l4d2"], _capture_log(errors))
             notify("Spray quitado del juego." if ok
-                   else "No se pudo quitar el spray.", "ok" if ok else "err")
+                   else (errors[-1] if errors else "No se pudo quitar el spray."),
+                   "ok" if ok else "err")
 
         content = ft.Column([
             ft.Text("Acepta PNG/JPG, VTF y GIF animado. Equípalo en L4D2.",
                     size=13, color=TEXT_DIM),
             ft.Row([ft.FilledButton(
-                "Elegir imagen",
+                "Elegir archivo",
                 on_click=lambda e: track_task(page.run_task(pick_image, e))),
-                    source_text], spacing=12),
+                    ], spacing=12),
+            path_field,
             name_field,
             text_field,
             ft.Row([remove_bg, frame_cb], spacing=18),
@@ -2448,6 +2511,9 @@ def main(page: ft.Page):
         images = []
         selected_text = ft.Text("Ninguna imagen seleccionada", size=12,
                                 color=TEXT_DIM)
+        paths_field = ft.TextField(
+            label="Rutas de imágenes (opcional, separadas por ;)", width=360,
+            hint_text="Elige con el botón o pega la ruta aquí")
         status_text = ft.Text("", size=12, color=TEXT_DIM)
 
         def refresh():
@@ -2466,22 +2532,24 @@ def main(page: ft.Page):
                 pass
 
         async def pick_images(ev=None):
-            try:
-                result = menu_picker.pick_files(
-                    allow_multiple=True,
-                    file_type=ft.FilePickerFileType.IMAGE,
-                    dialog_title="Elige hasta 5 imágenes para el menú")
-                files = await result if hasattr(result, "__await__") else result
-            except Exception as ex:
-                dbg("menu picker ERR %r" % ex)
-                notify("No se pudo abrir el selector de imágenes.", "err")
+            exts = ['png', 'jpg', 'jpeg', 'bmp', 'webp', 'tga',
+                    'PNG', 'JPG', 'JPEG', 'BMP', 'WEBP', 'TGA']
+            paths = await _pick_paths(
+                menu_picker,
+                allow_multiple=True,
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=exts,
+                dialog_title="Elige hasta 5 imágenes para el menú")
+            if paths is None:
+                notify("No se pudo abrir el selector; pega la ruta de la imagen abajo.", "err")
                 return
-            if not files:
+            if not paths:
                 return
-            images[:] = [getattr(item, 'path', '') for item in files[:5]
-                         if getattr(item, 'path', '')]
+            images[:] = paths[:5]
+            paths_field.value = "; ".join(images)
             selected_text.value = '%d imagen(es) seleccionada(s)' % len(images)
             try:
+                paths_field.update()
                 selected_text.update()
             except Exception:
                 pass
@@ -2490,26 +2558,34 @@ def main(page: ft.Page):
             if not state["l4d2"]:
                 notify("No se encontró L4D2.", "warn")
                 return
-            if not images:
+            chosen = list(images)
+            if not chosen and (paths_field.value or "").strip():
+                chosen = [p.strip().strip('"').strip("'")
+                          for p in paths_field.value.split(";") if p.strip()][:5]
+            if not chosen:
                 notify("Elige al menos una imagen.", "warn")
                 return
             if not await require_game_closed():
                 return
+            errors = []
             ok = await asyncio.to_thread(
-                l4d2_menu.install_backgrounds, state["l4d2"], images, debug_log)
+                l4d2_menu.install_backgrounds, state["l4d2"], chosen, _capture_log(errors))
             refresh()
             notify("Fondo del menú instalado. Reinicia L4D2 para verlo." if ok
-                   else "No se pudo instalar el fondo.", "ok" if ok else "err")
+                   else (errors[-1] if errors else "No se pudo instalar el fondo."),
+                   "ok" if ok else "err")
 
         async def restore_menu(ev=None):
             if not state["l4d2"]:
                 notify("No se encontró L4D2.", "warn")
                 return
+            errors = []
             ok = await asyncio.to_thread(
-                l4d2_menu.restore, state["l4d2"], debug_log)
+                l4d2_menu.restore, state["l4d2"], _capture_log(errors))
             refresh()
             notify("Fondo original restaurado. Reinicia L4D2." if ok
-                   else "No se pudo restaurar el fondo.", "ok" if ok else "err")
+                   else (errors[-1] if errors else "No se pudo restaurar el fondo."),
+                   "ok" if ok else "err")
 
         content = ft.Column([
             ft.Text("Pon tus imágenes en el menú de L4D2. Se apartan los "
@@ -2519,6 +2595,7 @@ def main(page: ft.Page):
                 "Elegir imágenes",
                 on_click=lambda e: track_task(page.run_task(pick_images, e))),
                 selected_text], spacing=12),
+            paths_field,
             status_text,
             ft.Row([ft.FilledButton(
                 "Instalar fondo",

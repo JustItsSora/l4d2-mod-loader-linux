@@ -37,10 +37,14 @@ if _is_immutable && ! _inside_distrobox; then
     echo "  Ejecuta el instalador automático:"
     echo "    ./install-bazzite.sh"
     echo ""
-    printf "  ¿Ejecutar ahora? [S/n] "
-    read -r ans
-    if [[ ! "$ans" =~ ^[nN]$ ]]; then
-      exec ./install-bazzite.sh
+    if [ -t 0 ]; then
+      printf "  ¿Ejecutar ahora? [S/n] "
+      read -r ans
+      if [[ ! "$ans" =~ ^[nN]$ ]]; then
+        exec ./install-bazzite.sh
+      fi
+    elif command -v zenity >/dev/null 2>&1; then
+      zenity --info --text="En Bazzite ejecuta primero ./install-bazzite.sh en una terminal." 2>/dev/null || true
     fi
   else
     echo "  Opciones:"
@@ -138,6 +142,7 @@ missing=""
 have_lib "libgtk-3.so.0" || missing="$missing gtk3"
 have_lib "libmpv.so"     || missing="$missing mpv"
 command -v xdg-open >/dev/null 2>&1 || missing="$missing xdg-utils"
+command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1 || missing="$missing zenity"
 
 # Portapapeles: detectar Wayland vs X11
 if [ -n "${WAYLAND_DISPLAY:-}" ]; then
@@ -153,11 +158,14 @@ if [ -n "$missing" ]; then
 
   if _inside_distrobox; then
     # Dentro de un contenedor Distrobox: dnf funciona normal.
-    echo "    Dentro de Distrobox: sudo dnf install -y gtk3 mpv-libs wl-clipboard xclip xdg-utils"
-    printf "    ¿Instalar ahora? [S/n] "
-    read -r ans
-    if [[ ! "$ans" =~ ^[nN]$ ]]; then
-      sudo dnf install -y gtk3 mpv-libs wl-clipboard xclip xdg-utils libappindicator-gtk3 2>&1 | tail -5
+    echo "    Dentro de Distrobox: sudo dnf install -y gtk3 mpv-libs wl-clipboard xclip xdg-utils zenity"
+    if [ -t 0 ]; then
+      printf "    ¿Instalar ahora? [S/n] "
+      read -r ans
+      if [[ ! "$ans" =~ ^[nN]$ ]]; then
+        sudo dnf install -y gtk3 wl-clipboard xclip xdg-utils zenity libappindicator-gtk3 2>&1 | tail -5
+        sudo dnf install -y mpv-libs 2>&1 | tail -3 || true
+      fi
     fi
   elif _is_immutable; then
     # Host inmutable, fuera de contenedor (no deberiamos llegar aqui,
@@ -186,21 +194,9 @@ if [ -n "$missing" ]; then
 fi
 
 # ─── Workaround GTK/Wayland para Bazzite ────────────────────────────
-# Flet usa GTK3 internamente. En Bazzite con Wayland puro, el backend
-# GTK a veces falla con errores de protocolo. Forzar x11 como fallback
-# si no se ha definido explicitamente.
+# En Wayland dejamos que GTK pruebe wayland primero y caiga a x11 si hace falta.
 if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -z "${GDK_BACKEND:-}" ]; then
-  # Probar si GTK funciona en wayland; si no, usar x11
-  if ! "$PYTHON" -c "
-import ctypes, os
-os.environ.setdefault('GDK_BACKEND', 'wayland')
-try:
-    ctypes.CDLL('libgtk-3.so.0')
-except OSError:
-    raise SystemExit(1)
-" 2>/dev/null; then
-    export GDK_BACKEND=x11
-  fi
+  export GDK_BACKEND="wayland,x11"
 fi
 
 exec .venv/bin/python main.py "$@"
