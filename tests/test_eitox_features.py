@@ -256,11 +256,9 @@ class SprayFormatTests(Fixture):
 
         cases = [
             ('incompleto', truncated),
-            ('1020', lambda path: make_vtf(path, 1020, 1024, 13, 1, 1, minor=1)),
             ('DXT3', lambda path: make_vtf(path, 256, 256, 14)),
             ('7[.]5', lambda path: make_vtf(path, 256, 256, 13, minor=5)),
             ('cubemap', lambda path: make_vtf(path, 64, 64, 12, flags=0x4000)),
-            ('512 KB', lambda path: make_vtf(path, 512, 512, 12)),
         ]
         for pattern, build in cases:
             with self.subTest(pattern=pattern):
@@ -269,6 +267,32 @@ class SprayFormatTests(Fixture):
                 with self.assertRaisesRegex(ValueError, '(?i)' + pattern):
                     sprays.create_spray(path, 'mal')
                 self.assertEqual(sprays.list_sprays(), [])
+
+    def test_vtf_of_arbitrary_dimensions_is_adapted_for_game(self):
+        for width, height, fmt, frames in [(1020, 1024, 13, 1),
+                                          (512, 512, 12, 2),
+                                          (73, 117, 0, 1), (1024, 1, 0, 1)]:
+            with self.subTest(width=width, height=height, frames=frames):
+                source = os.path.join(self.game, 'large.vtf')
+                original = make_vtf(source, width, height, fmt, frames)
+                saved = sprays.create_spray(source, 'large')
+                info = sprays.validate_vtf(saved)
+                self.assertEqual((info['width'], info['height']), (256, 256))
+                self.assertEqual(info['frames'], frames)
+                self.assertLessEqual(os.path.getsize(saved), sprays.MAX_SPRAY_BYTES)
+                self.assertTrue(sprays.install_spray(self.game, 'large', self.log))
+                with open(source, 'rb') as file:
+                    self.assertEqual(file.read(), original)
+                self.assertTrue(sprays.uninstall_spray(self.game, self.log))
+
+    def test_existing_large_library_vtf_is_adapted_on_install(self):
+        source = os.path.join(sprays.sprays_dir(), 'legacy.vtf')
+        make_vtf(source, 1024, 512, 15, 9)
+        self.assertTrue(sprays.install_spray(self.game, 'legacy', self.log))
+        installed = os.path.join(sprays.custom_dir(self.game), 'legacy.vtf')
+        info = sprays.validate_vtf(installed)
+        self.assertEqual(info['frames'], 9)
+        self.assertLessEqual(os.path.getsize(installed), sprays.MAX_SPRAY_BYTES)
 
     def test_invalid_vtf_is_rejected(self):
         bad = os.path.join(self.game, 'bad.vtf')

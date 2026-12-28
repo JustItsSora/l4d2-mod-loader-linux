@@ -3,7 +3,6 @@ import io
 import json
 import os
 import re
-import shutil
 import struct
 import tempfile
 
@@ -157,8 +156,6 @@ def validate_vtf(path):
     """Comprueba que el VTF es de un tipo que el loader puede verificar entero
     (v7.0-7.2; BGRA8888, RGBA8888, DXT1 o DXT5; 1..N fotogramas) y no esta truncado."""
     total = os.path.getsize(path)
-    if total > MAX_SPRAY_BYTES:
-        raise ValueError('El VTF supera 512 KB y el juego no lo mostraria.')
     with open(path, 'rb') as file:
         header = file.read(80)
     if len(header) < 64 or header[:4] != b'VTF\0':
@@ -173,22 +170,23 @@ def validate_vtf(path):
                          % (major, minor))
     if size < 64 or frames < 1 or not 1 <= mips <= max(width, height).bit_length():
         raise ValueError('El VTF esta danado (cabecera invalida).')
-    if not width or not height or width & (width - 1) or height & (height - 1):
-        raise ValueError('Las dimensiones %dx%d no son potencia de dos (por ejemplo 256x256).'
-                         % (width, height))
+    if not width or not height:
+        raise ValueError('El VTF tiene dimensiones invalidas.')
     if flags & 0x4000 or depth > 1:
         raise ValueError('No se admiten cubemaps ni texturas 3D.')
     if fmt not in VTF_FORMATS:
         raise ValueError('Formato de pixel %s no soportado (usa BGRA8888, RGBA8888, DXT1 o DXT5).'
                          % OTHER_FORMATS.get(fmt, fmt))
-    needed = size + sum(_level_bytes(fmt, max(1, width >> level), max(1, height >> level))
-                        for level in range(mips)) * frames
+    offset = size + sum(_level_bytes(fmt, max(1, width >> level), max(1, height >> level))
+                        for level in range(1, mips)) * frames
     if low_fmt in VTF_FORMATS and low_width and low_height:
-        needed += _level_bytes(low_fmt, low_width, low_height)
+        offset += _level_bytes(low_fmt, low_width, low_height)
+    needed = offset + _level_bytes(fmt, width, height) * frames
     if total < needed:
         raise ValueError('El VTF esta incompleto o danado: faltan %d bytes.' % (needed - total))
     return {'width': width, 'height': height, 'frames': frames,
-            'version': (major, minor), 'format': VTF_FORMATS[fmt][0]}
+            'version': (major, minor), 'format': VTF_FORMATS[fmt][0],
+            'format_id': fmt, 'offset': offset}
 
 
 def _rgb565(r, g, b):
@@ -250,47 +248,95 @@ def _encode_dxt(image, has_alpha):
     return bytes(out)
 
 
-def write_animated_vtf(path, frames):
-    if not frames or len(frames) > MAX_GIF_FRAMES:
-        raise ValueError('El GIF debe tener entre 1 y %d fotogramas.'
-                         % MAX_GIF_FRAMES)
-    images = []
-    for frame in frames[:MAX_GIF_FRAMES]:
-        image = frame.convert('RGBA')
-        if image.size != (SPRAY_SIZE, SPRAY_SIZE):
-            image = ImageOps.contain(image, (SPRAY_SIZE, SPRAY_SIZE), Image.LANCZOS)
-            canvas = Image.new('RGBA', (SPRAY_SIZE, SPRAY_SIZE), (0, 0, 0, 0))
-            canvas.alpha_composite(image, ((SPRAY_SIZE - image.width) // 2,
-                                           (SPRAY_SIZE - image.height) // 2))
-            image = canvas
-        images.append(image)
+def _compressed_frame(image, has_alpha):
+    fmt = DXT5 if has_alpha else DXT1
+    expected_len = _level_bytes(fmt, *image.size)
+    try:
+        buffer = io.BytesIO()
+        image.save(buffer, 'DDS', pixel_format='DXT5' if has_alpha else 'DXT1')
+        payload = buffer.getvalue()[128:]
+    except (OSError, ValueError):
+        payload = b''
+    if len(payload) != expected_len:
+        return _encode_dxt(image, has_alpha)
+    return payload
+
+
+def _fit_frame(frame, size):
+    image = frame.convert('RGBA')
+    scale = size / max(image.size)
+    dimensions = (max(1, round(image.width * scale)),
+                  max(1, round(image.height * scale)))
+    if image.size != dimensions:
+        image = image.resize(dimensions, Image.LANCZOS)
+    if image.size == (size, size):
+        return image
+    canvas = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+    canvas.alpha_composite(image, ((size - image.width) // 2,
+                                  (size - image.height) // 2))
+    return canvas
+
+
+def _compressed_vtf(frames, size):
+    images = [_fit_frame(frame, size) for frame in frames]
     has_alpha = any(image.getextrema()[3][0] < 255 for image in images)
     fmt = DXT5 if has_alpha else DXT1
-    expected_len = _level_bytes(fmt, SPRAY_SIZE, SPRAY_SIZE)
     sample = images[0].convert('RGB').resize((16, 16), Image.BOX).tobytes()
     reflectivity = tuple(sum(sample[channel::3]) / (256.0 * 255.0)
                          for channel in range(3))
     header = struct.pack(
-        VTF_HEADER, b'VTF\0', 7, 2, 80, SPRAY_SIZE, SPRAY_SIZE,
+        VTF_HEADER, b'VTF\0', 7, 2, 80, size, size,
         0x2000 if has_alpha else 0, len(images), 0,
         *reflectivity, 1.0, fmt, 1, 0xFFFFFFFF, 0, 0, 1).ljust(80, b'\0')
-    parts = [header]
-    for image in images:
-        payload = b''
-        try:
-            buffer = io.BytesIO()
-            image.save(buffer, 'DDS', pixel_format='DXT5' if has_alpha else 'DXT1')
-            payload = buffer.getvalue()[128:]   # sin cabecera DDS; fila superior primero, como el VTF
-        except Exception:
-            payload = b''
-        if len(payload) != expected_len:
-            payload = _encode_dxt(image, has_alpha)
-        parts.append(payload)
-    data = b''.join(parts)
+    data = header + b''.join(_compressed_frame(image, has_alpha) for image in images)
     if len(data) > MAX_SPRAY_BYTES:
         raise ValueError('El spray animado supera 512 KB; usa menos fotogramas.')
+    return data
+
+
+def write_animated_vtf(path, frames):
+    if not frames or len(frames) > MAX_GIF_FRAMES:
+        raise ValueError('El GIF debe tener entre 1 y %d fotogramas.' % MAX_GIF_FRAMES)
+    size = SPRAY_SIZE
+    fitted = [_fit_frame(frame, size) for frame in frames]
+    has_alpha = any(image.getextrema()[3][0] < 255 for image in fitted)
+    fmt = DXT5 if has_alpha else DXT1
+    while 80 + _level_bytes(fmt, size, size) * len(frames) > MAX_SPRAY_BYTES:
+        size //= 2
+    data = _compressed_vtf(fitted, size)
     _atomic_write_bytes(path, data)
-    return {'path': path, 'frames': len(images), 'size': len(data)}
+    return {'path': path, 'frames': len(frames), 'size': len(data)}
+
+
+def _spray_vtf_bytes(path):
+    info = validate_vtf(path)
+    width, height = info['width'], info['height']
+    frames, fmt = info['frames'], info['format_id']
+    if (width <= SPRAY_SIZE and height <= SPRAY_SIZE
+            and not width & (width - 1) and not height & (height - 1)
+            and os.path.getsize(path) <= MAX_SPRAY_BYTES):
+        with open(path, 'rb') as file:
+            return file.read()
+    size = SPRAY_SIZE
+    while size > 4 and 80 + _level_bytes(DXT5, size, size) * frames > MAX_SPRAY_BYTES:
+        size //= 2
+    if 80 + _level_bytes(DXT5, size, size) * frames > MAX_SPRAY_BYTES:
+        raise ValueError('El VTF tiene demasiados fotogramas para el limite de 512 KB.')
+    # Decodificar solo el mip mayor de cada fotograma, luego reducirlo sin deformar.
+    length = _level_bytes(fmt, width, height)
+    images = []
+    with open(path, 'rb') as file:
+        file.seek(info['offset'])
+        for _ in range(frames):
+            payload = file.read(length)
+            if fmt in (DXT1, DXT5):
+                image = Image.frombytes('RGBA', (width, height), payload, 'bcn',
+                                        1 if fmt == DXT1 else 3)
+            else:
+                image = Image.frombytes('RGBA', (width, height), payload, 'raw',
+                                        'BGRA' if fmt == 12 else 'RGBA')
+            images.append(_fit_frame(image, size))
+    return _compressed_vtf(images, size)
 
 
 def create_spray(source, name, remove_background=False, text="", frame=False,
@@ -302,9 +348,9 @@ def create_spray(source, name, remove_background=False, text="", frame=False,
         raise ValueError('Nombre de spray invalido.')
     extension = os.path.splitext(source)[1].lower()
     if extension == '.vtf':
-        validate_vtf(source)
+        data = _spray_vtf_bytes(source)
         destination = os.path.join(sprays_dir(), safe + '.vtf')
-        shutil.copyfile(source, destination)
+        _atomic_write_bytes(destination, data)
         return destination
     if extension == '.gif':
         with Image.open(source) as gif:
@@ -401,9 +447,7 @@ def install_spray(l4d2, name, log=print):
         return False
     try:    # el VTF se prepara y valida entero antes de tocar el juego
         if os.path.isfile(library_vtf):
-            validate_vtf(library_vtf)
-            with open(library_vtf, 'rb') as file:
-                vtf = file.read()
+            vtf = _spray_vtf_bytes(library_vtf)
         else:
             with Image.open(library_png) as image:
                 image.load()
