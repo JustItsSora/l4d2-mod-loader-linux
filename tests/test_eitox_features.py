@@ -233,7 +233,7 @@ class SprayFormatTests(Fixture):
     def test_supported_vtf_variants_install_byte_for_byte(self):
         variants = [  # (version menor, formato, ancho, alto, fotogramas, mips)
             (0, 12, 64, 64, 1, 7),     # BGRA8888, VTF 7.0
-            (1, 0, 128, 64, 1, 8),     # RGBA8888, VTF 7.1
+            (1, 0, 128, 128, 1, 8),    # RGBA8888, VTF 7.1
             (2, 13, 256, 256, 3, 9),   # DXT1 de varios fotogramas, como rei.vtf
             (2, 15, 128, 128, 2, 8),   # DXT5 animado
             (2, 12, 256, 256, 1, 9),   # BGRA8888, VTF 7.2 con todas las mips
@@ -267,6 +267,18 @@ class SprayFormatTests(Fixture):
                 with self.assertRaisesRegex(ValueError, '(?i)' + pattern):
                     sprays.create_spray(path, 'mal')
                 self.assertEqual(sprays.list_sprays(), [])
+
+    def test_spray_fills_the_default_square_without_transparent_margins(self):
+        image = Image.new('RGBA', (300, 200), (0, 0, 0, 0))
+        image.paste((255, 100, 10, 255), (30, 40, 270, 160))
+        path = os.path.join(self.game, 'margin.png')
+        image.save(path)
+        saved = sprays.create_spray(path, 'full')
+        with Image.open(saved) as result:
+            self.assertEqual(result.getchannel('A').getextrema(), (255, 255))
+        self.assertTrue(sprays.install_spray(self.game, 'full', self.log))
+        installed = os.path.join(sprays.custom_dir(self.game), 'full.vtf')
+        self.assertEqual(decode_vtf(installed).getchannel('A').getextrema(), (255, 255))
 
     def test_vtf_of_arbitrary_dimensions_is_adapted_for_game(self):
         for width, height, fmt, frames in [(1020, 1024, 13, 1),

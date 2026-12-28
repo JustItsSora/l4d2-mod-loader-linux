@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -50,6 +51,7 @@ class VersionTests(unittest.TestCase):
         self.assertTrue(updater.is_newer("1.2", "1.2.1"))
         self.assertFalse(updater.is_newer("1.2", "v1.2"))
         self.assertFalse(updater.is_newer("1.3", "v1.2"))
+        self.assertFalse(updater.is_newer("1.2", "v1.2.0"))
 
     def test_format_size(self):
         self.assertEqual(updater.format_size(0), "?")
@@ -143,6 +145,29 @@ class DownloadTests(unittest.TestCase):
             with open(dest, "rb") as file:
                 self.assertEqual(file.read(), b"hello")
 
+    def test_download_retries_and_verifies_sha256(self):
+        asset = {"browser_download_url": "https://example/a.zip", "size": 5,
+                 "digest": "sha256:" + hashlib.sha256(b"hello").hexdigest()}
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "a.zip")
+            with mock.patch.object(updater, "_request", side_effect=[FakeResponse(b"bad"), FakeResponse(b"hello")]):
+                updater.download_asset(asset, dest)
+            self.assertEqual(open(dest, "rb").read(), b"hello")
+            self.assertFalse(os.path.exists(dest + ".part"))
+
+    def test_wrong_hash_never_replaces_existing_download(self):
+        asset = {"browser_download_url": "https://example/a.zip", "size": 5,
+                 "digest": "sha256:" + "0" * 64}
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "a.zip")
+            with open(dest, "wb") as file:
+                file.write(b"old")
+            with mock.patch.object(updater, "_request", side_effect=lambda *a, **k: FakeResponse(b"hello")):
+                with self.assertRaises(updater.UpdateError):
+                    updater.download_asset(asset, dest)
+            self.assertEqual(open(dest, "rb").read(), b"old")
+            self.assertFalse(os.path.exists(dest + ".part"))
+
     def test_download_without_url_fails(self):
         with self.assertRaises(updater.UpdateError):
             updater.download_asset({}, "dest.zip")
@@ -191,6 +216,18 @@ class ApplyUpdateTests(unittest.TestCase):
             with open(os.path.join(app_dir, updater.BACKUP_DIR,
                                    "main.py")) as file:
                 self.assertEqual(file.read(), "viejo")
+
+    def test_flat_archive_with_assets_and_fresh_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = os.path.join(tmp, "app")
+            os.makedirs(os.path.join(app, updater.BACKUP_DIR))
+            with open(os.path.join(app, updater.BACKUP_DIR, "stale.py"), "w") as file:
+                file.write("old backup")
+            archive = os.path.join(tmp, "flat.zip")
+            self.make_zip(archive, [("main.py", "new"), ("assets/icon.txt", "image")])
+            updater.apply_update(archive, app)
+            self.assertTrue(os.path.isfile(os.path.join(app, "assets", "icon.txt")))
+            self.assertFalse(os.path.exists(os.path.join(app, updater.BACKUP_DIR, "stale.py")))
 
     def test_invalid_zip_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -255,8 +292,9 @@ class ApplyUpdateTests(unittest.TestCase):
                 ("../ajeno.txt", "x", 0o755),
                 ("app-2.3/main.py", "nuevo", 0o644),
             ])
-            with mock.patch.object(tempfile, "tempdir", tmp):  # la extraccion cuelga de tmp
-                updater.apply_update(archive, app_dir)
+            with mock.patch.object(tempfile, "tempdir", tmp):
+                with self.assertRaises(updater.UpdateError):
+                    updater.apply_update(archive, app_dir)
             self.assertEqual(os.stat(outside).st_mode & 0o111, 0)
 
 

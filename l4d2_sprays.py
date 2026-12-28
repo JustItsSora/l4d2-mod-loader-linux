@@ -262,19 +262,23 @@ def _compressed_frame(image, has_alpha):
     return payload
 
 
-def _fit_frame(frame, size):
+def _shared_crop(frames):
+    width, height = frames[0].size
+    boxes = [frame.convert('RGBA').getchannel('A').getbbox() for frame in frames]
+    boxes = [box for box in boxes if box]
+    if not boxes:
+        return (0, 0, width, height)
+    # Quitar solo margenes transparentes de ambos lados, con el mismo recorte
+    # en todos los fotogramas para que la animacion no cambie de posicion.
+    x = min(min(box[0] for box in boxes), width - max(box[2] for box in boxes))
+    y = min(min(box[1] for box in boxes), height - max(box[3] for box in boxes))
+    return (x, y, width - x, height - y)
+
+
+def _fit_frame(frame, size, crop=None):
     image = frame.convert('RGBA')
-    scale = size / max(image.size)
-    dimensions = (max(1, round(image.width * scale)),
-                  max(1, round(image.height * scale)))
-    if image.size != dimensions:
-        image = image.resize(dimensions, Image.LANCZOS)
-    if image.size == (size, size):
-        return image
-    canvas = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-    canvas.alpha_composite(image, ((size - image.width) // 2,
-                                  (size - image.height) // 2))
-    return canvas
+    image = image.crop(crop if crop is not None else _shared_crop([image]))
+    return ImageOps.fit(image, (size, size), Image.LANCZOS)
 
 
 def _mip_chain_bytes(fmt, size):
@@ -283,7 +287,8 @@ def _mip_chain_bytes(fmt, size):
 
 
 def _compressed_vtf(frames, size):
-    images = [_fit_frame(frame, size) for frame in frames]
+    images = [frame.convert('RGBA').resize((size, size), Image.LANCZOS)
+              for frame in frames]
     has_alpha = any(image.getextrema()[3][0] < 255 for image in images)
     fmt = DXT5 if has_alpha else DXT1
     sample = images[0].convert('RGB').resize((16, 16), Image.BOX).tobytes()
@@ -307,7 +312,8 @@ def write_animated_vtf(path, frames):
     if not frames or len(frames) > MAX_GIF_FRAMES:
         raise ValueError('El GIF debe tener entre 1 y %d fotogramas.' % MAX_GIF_FRAMES)
     size = SPRAY_SIZE
-    fitted = [_fit_frame(frame, size) for frame in frames]
+    crop = _shared_crop(frames)
+    fitted = [_fit_frame(frame, size, crop) for frame in frames]
     has_alpha = any(image.getextrema()[3][0] < 255 for image in fitted)
     fmt = DXT5 if has_alpha else DXT1
     while 80 + _mip_chain_bytes(fmt, size) * len(frames) > MAX_SPRAY_BYTES:
@@ -321,12 +327,6 @@ def _spray_vtf_bytes(path):
     info = validate_vtf(path)
     width, height = info['width'], info['height']
     frames, fmt = info['frames'], info['format_id']
-    if (width <= SPRAY_SIZE and height <= SPRAY_SIZE
-            and not width & (width - 1) and not height & (height - 1)
-            and info['mips'] == max(width, height).bit_length()
-            and os.path.getsize(path) <= MAX_SPRAY_BYTES):
-        with open(path, 'rb') as file:
-            return file.read()
     size = SPRAY_SIZE
     while size > 4 and 80 + _mip_chain_bytes(DXT5, size) * frames > MAX_SPRAY_BYTES:
         size //= 2
@@ -345,7 +345,15 @@ def _spray_vtf_bytes(path):
             else:
                 image = Image.frombytes('RGBA', (width, height), payload, 'raw',
                                         'BGRA' if fmt == 12 else 'RGBA')
-            images.append(_fit_frame(image, size))
+            images.append(image)
+    crop = _shared_crop(images)
+    if (width == height and width <= SPRAY_SIZE and not width & (width - 1)
+            and crop == (0, 0, width, height)
+            and info['mips'] == width.bit_length()
+            and os.path.getsize(path) <= MAX_SPRAY_BYTES):
+        with open(path, 'rb') as file:
+            return file.read()
+    images = [_fit_frame(image, size, crop) for image in images]
     if frames == 1:
         # BGRA8888 conserva el detalle y evita artefactos de compresion de decals.
         return vtf_bytes(images[0], MAX_SPRAY_BYTES, flags=0x2200)
@@ -374,8 +382,7 @@ def create_spray(source, name, remove_background=False, text="", frame=False,
         info = write_animated_vtf(os.path.join(sprays_dir(), safe + '.vtf'), frames)
         return info['path']
     with Image.open(source) as original:
-        image = ImageOps.contain(original.convert('RGBA'), (SPRAY_SIZE, SPRAY_SIZE),
-                                 Image.LANCZOS)
+        image = _fit_frame(ImageOps.exif_transpose(original), SPRAY_SIZE)
         canvas = Image.new('RGBA', (SPRAY_SIZE, SPRAY_SIZE), tuple(background))
         canvas.alpha_composite(image, ((SPRAY_SIZE - image.width) // 2,
                                        (SPRAY_SIZE - image.height) // 2))
@@ -501,7 +508,8 @@ def install_spray(l4d2, name, log=print):
     try:
         from l4d2_tools import set_values
         registered_cvar = set_values(
-            l4d2, {'cl_logofile': 'materials\\vgui\\logos\\custom\\%s.vtf' % safe}, log)
+            l4d2, {'cl_logofile': 'materials\\vgui\\logos\\custom\\%s.vtf' % safe,
+                   'cl_playerspraydisable': '0'}, log)
     except Exception as ex:
         log('[!] No se pudo registrar el spray en autoexec.cfg: %s' % ex)
         registered_cvar = False
@@ -539,7 +547,7 @@ def uninstall_spray(l4d2, log=print):
     _prune(_legacy_custom_dir(l4d2), l4d2)
     try:
         from l4d2_tools import remove_keys
-        if not remove_keys(l4d2, ['cl_logofile'], log):
+        if not remove_keys(l4d2, ['cl_logofile', 'cl_playerspraydisable'], log):
             return False
     except Exception as ex:
         log('[!] No se pudo quitar cl_logofile: %s' % ex)

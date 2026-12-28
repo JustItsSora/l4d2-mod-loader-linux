@@ -46,7 +46,7 @@ if ! command -v distrobox &>/dev/null; then
 fi
 
 # ─── Crear o reusar contenedor ──────────────────────────────────────
-if distrobox list 2>/dev/null | grep -qwF -- "$CONTAINER_NAME"; then
+if distrobox list 2>/dev/null | grep -wF -- "$CONTAINER_NAME" >/dev/null; then
   info "Contenedor '$CONTAINER_NAME' ya existe, se reusará."
 else
   info "Creando contenedor '$CONTAINER_NAME' con Fedora..."
@@ -65,6 +65,7 @@ distrobox enter "$CONTAINER_NAME" -- bash -c '
   echo "[*] Instalando paquetes base del sistema..."
   sudo dnf install -y \
     python3 \
+    python3.13 \
     python3-pip \
     python3-devel \
     gtk3 \
@@ -79,7 +80,7 @@ distrobox enter "$CONTAINER_NAME" -- bash -c '
     libepoxy \
     2>&1 | tail -5
 
-  if ! ldconfig -p 2>/dev/null | grep -qF "libmpv.so"; then
+  if ! ldconfig -p 2>/dev/null | grep -F "libmpv.so" >/dev/null; then
     echo "[*] Habilitando RPM Fusion Free para mpv-libs..."
     FEDORA_VER="$(rpm -E %fedora 2>/dev/null || true)"
     if [ -n "$FEDORA_VER" ]; then
@@ -96,17 +97,17 @@ ok "Dependencias del sistema instaladas."
 
 # ─── Crear venv e instalar dependencias Python ──────────────────────
 info "Creando entorno virtual e instalando dependencias (requirements.txt)..."
-distrobox enter "$CONTAINER_NAME" -- bash -c "
+distrobox enter "$CONTAINER_NAME" -- bash -c '
   set -eo pipefail
-  cd '$SCRIPT_DIR'
+  cd "$1"
   if [ ! -d .venv ]; then
-    python3 -m venv .venv
-    echo '[✓] Entorno virtual creado.'
+    python3.13 -m venv .venv
+    echo "[✓] Entorno virtual creado."
   fi
   .venv/bin/python -m pip install --upgrade pip 2>&1 | tail -1 || true
   .venv/bin/python -m pip install -r requirements.txt 2>&1 | tail -5
-  echo '[✓] Dependencias instaladas (requirements.txt).'
-"
+  echo "[✓] Dependencias instaladas (requirements.txt)."
+' -- "$SCRIPT_DIR"
 ok "Entorno virtual listo."
 
 # ─── Crear script lanzador ──────────────────────────────────────────
@@ -125,7 +126,7 @@ if ! command -v distrobox &>/dev/null; then
   exit 1
 fi
 
-if ! distrobox list 2>/dev/null | grep -qwF -- "$CONTAINER_NAME"; then
+if ! distrobox list 2>/dev/null | grep -wF -- "$CONTAINER_NAME" >/dev/null; then
   echo "[!] El contenedor '$CONTAINER_NAME' no existe. Ejecuta ./install-bazzite.sh" | tee -a "\$LOG_FILE"
   exit 1
 fi
@@ -138,17 +139,9 @@ else
 fi
 
 if [ -t 1 ]; then
-  exec distrobox enter "$CONTAINER_NAME" -- bash -c "
-    cd '\$SCRIPT_DIR'
-    export GDK_BACKEND='\$GDK_BACKEND'
-    exec .venv/bin/python main.py \"\\\$@\"
-  " -- "\$@"
+  exec distrobox enter "$CONTAINER_NAME" -- bash -c 'cd "\$1"; shift; export PYTHON=python3.13; exec bash ./run-linux.sh "\$@"' -- "\$SCRIPT_DIR" "\$@"
 else
-  distrobox enter "$CONTAINER_NAME" -- bash -c "
-    cd '\$SCRIPT_DIR'
-    export GDK_BACKEND='\$GDK_BACKEND'
-    exec .venv/bin/python main.py \"\\\$@\"
-  " -- "\$@" >>"\$LOG_FILE" 2>&1
+  distrobox enter "$CONTAINER_NAME" -- bash -c 'cd "\$1"; shift; export PYTHON=python3.13; exec bash ./run-linux.sh "\$@"' -- "\$SCRIPT_DIR" "\$@" >>"\$LOG_FILE" 2>&1
   rc=\$?
   if [ \$rc -ne 0 ]; then
     msg="No se pudo abrir L4D2 Mod Loader (código \$rc). Revisa: \$LOG_FILE"

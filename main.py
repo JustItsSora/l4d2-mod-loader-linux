@@ -1373,6 +1373,10 @@ def main(page: ft.Page):
         )
 
     async def check_update(e=None, silent=False):
+        if state.get("_update_pending_restart"):
+            if not silent:
+                notify("Reinicia el loader para usar la actualizacion instalada.", "ok")
+            return
         if state.get("_update_busy"):
             return
         state["_update_busy"] = True
@@ -1440,76 +1444,64 @@ def main(page: ft.Page):
                                 "https://github.com/%s/releases" %
                                 l4d2_updater.REPO_SLUG)
                 return
+            if state.get("_update_busy"):
+                return
             state["_update_busy"] = True
-            destination = os.path.join(tempfile.gettempdir(),
-                                       "l4d2-loader-update.zip")
-            progress = {"done": 0, "total": int(asset.get("size") or 0)}
-
-            def on_progress(done, total):
-                progress["done"] = done
-                progress["total"] = total or progress["total"]
-
-            task = track_task(asyncio.ensure_future(asyncio.to_thread(
-                l4d2_updater.download_asset, asset, destination, on_progress)))
-            while not task.done():
-                if state["_closing"]:
-                    task.cancel()
-                    state["_update_busy"] = False
-                    return
-                done = progress["done"]
-                total = progress["total"]
-                try:
-                    progress_bar.value = (done / total) if total else None
-                    status_text.value = "Descargando... %s de %s" % (
-                        l4d2_updater.format_size(done),
-                        l4d2_updater.format_size(total))
-                    progress_bar.update()
-                    status_text.update()
-                except Exception:
-                    pass
-                await asyncio.sleep(0.2)
-            if state["_closing"]:
-                state["_update_busy"] = False
-                return
-            try:
-                await task
-            except l4d2_updater.UpdateError as ex:
-                state["_update_busy"] = False
-                status_text.value = str(ex)
-                status_text.color = DANGER
-                notify(str(ex), "err")
-                safe_update()
-                return
-            except Exception as ex:
-                state["_update_busy"] = False
-                dbg("update download ERR %r" % ex)
-                notify("No se pudo descargar la actualizacion.", "err")
-                return
-            if state["_closing"]:
-                state["_update_busy"] = False
-                return
-            try:
-                result = await asyncio.to_thread(
-                    l4d2_updater.apply_update, destination,
-                    l4d2_updater.app_root())
-            except l4d2_updater.UpdateError as ex:
-                state["_update_busy"] = False
-                if state["_closing"]:
-                    return
-                notify(str(ex), "err")
-                return
-            state["_update_busy"] = False
-            if state["_closing"]:
-                return
-            progress_bar.value = 1
-            status_text.value = "Actualizacion aplicada (%d archivos). " % (
-                result.get("files", 0))
-            status_text.color = ACCENT
-            state["update_info"] = None
-            await refresh_health_async()
-            sidebar_holder.content = build_sidebar()
+            download_button.disabled = True
             safe_update()
-            notify("Actualizacion aplicada. Reinicia el loader.", "ok")
+            try:
+                with tempfile.TemporaryDirectory(prefix="l4d2-loader-update-") as folder:
+                    destination = os.path.join(folder, "update.zip")
+                    progress = {"done": 0, "total": int(asset.get("size") or 0)}
+
+                    def on_progress(done, total):
+                        progress.update(done=done, total=total or progress["total"])
+
+                    task = asyncio.create_task(asyncio.to_thread(
+                        l4d2_updater.download_asset, asset, destination, on_progress))
+                    while not task.done():
+                        if not state["_closing"]:
+                            done, total = progress["done"], progress["total"]
+                            try:
+                                progress_bar.value = min(1, done / total) if total else None
+                                status_text.value = "Descargando... %s de %s" % (
+                                    l4d2_updater.format_size(done), l4d2_updater.format_size(total))
+                                progress_bar.update()
+                                status_text.update()
+                            except Exception:
+                                pass
+                        await asyncio.sleep(0.2)
+                    await task
+                    if state["_closing"]:
+                        return
+                    status_text.value = "Verificando e instalando actualizacion..."
+                    progress_bar.value = None
+                    safe_update()
+                    result = await asyncio.to_thread(l4d2_updater.apply_update, destination,
+                                                     l4d2_updater.app_root())
+                if state["_closing"]:
+                    return
+                download_button.visible = False
+                restart_button.visible = True
+                progress_bar.value = 1
+                status_text.value = "Actualizacion aplicada (%d archivos)." % result.get("files", 0)
+                status_text.color = ACCENT
+                state["update_info"] = None
+                state["_update_pending_restart"] = True
+                await refresh_health_async()
+                sidebar_holder.content = build_sidebar()
+                safe_update()
+                notify("Actualizacion aplicada. Reinicia el loader.", "ok")
+            except Exception as ex:
+                if not state["_closing"]:
+                    status_text.value = str(ex)
+                    status_text.color = DANGER
+                    notify(str(ex), "err")
+            finally:
+                state["_update_busy"] = False
+                download_button.disabled = False
+                if not state["_closing"]:
+                    safe_update()
 
         download_button = ft.FilledButton(
             "Actualizar ahora",
@@ -1519,7 +1511,7 @@ def main(page: ft.Page):
                                  shape=ft.RoundedRectangleBorder(radius=8)),
         )
         restart_button = ft.FilledButton(
-            "Reiniciar",
+            "Reiniciar", visible=False,
             icon=getattr(ft.Icons, "RESTART_ALT", ft.Icons.REFRESH),
             on_click=lambda ev: restart_app(),
             style=ft.ButtonStyle(bgcolor=AMBER, color=BG,
@@ -1534,7 +1526,7 @@ def main(page: ft.Page):
                                   l4d2_updater.REPO_SLUG)),
                 ft.Container(expand=True),
                 ft.TextButton("Cerrar", on_click=lambda ev: close_dlg(dlg)),
-                download_button,
+                download_button, restart_button,
             ],
             spacing=8,
         )

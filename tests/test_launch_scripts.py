@@ -112,6 +112,16 @@ class LaunchScriptTests(unittest.TestCase):
         self.assertIn('python -m pip install -r requirements.txt', calls)
         self.assertIn('python -c import flet, PIL', calls)
 
+    def test_bazzite_generated_launcher_uses_shared_launcher(self):
+        self.sandbox('install-bazzite.sh')
+        shutil.copy(os.path.join(SCRIPTS, 'run-linux.sh'), self.dir)
+        result = self.run_script('install-bazzite.sh', stdin='s\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        with open(os.path.join(self.dir, 'launch-bazzite.sh')) as file:
+            launcher = file.read()
+        self.assertIn('exec bash ./run-linux.sh', launcher)
+        self.assertEqual(subprocess.run(['bash', '-n', os.path.join(self.dir, 'launch-bazzite.sh')]).returncode, 0)
+
     def test_bazzite_installer_does_not_hide_a_pip_failure(self):
         self.sandbox('install-bazzite.sh', pip=0)
         result = self.run_script('install-bazzite.sh', stdin='s\n')

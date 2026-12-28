@@ -5,10 +5,13 @@ carpeta de la app (instalacion por codigo fuente). No toca el entorno
 virtual, ni la configuracion del usuario, ni el juego.
 """
 
+import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,7 +41,7 @@ def parse_version(text):
 
 
 def is_newer(current, latest):
-    return parse_version(latest) > parse_version(current)
+    return (parse_version(latest) + (0,) * 4)[:4] > (parse_version(current) + (0,) * 4)[:4]
 
 
 def app_root():
@@ -108,6 +111,7 @@ def fetch_latest_release():
     # shortcut: el nombre del zip se deduce del tag; si la release no lo trae, la descarga falla con un error legible.
     asset = {"name": name, "size": 0, "browser_download_url":
              "https://github.com/%s/releases/download/%s/%s" % (REPO_SLUG, tag, name)}
+    asset["checksum_url"] = asset["browser_download_url"] + ".sha256"
     return {"tag_name": tag, "assets": [asset], "body": "",
             "html_url": final_url}
 
@@ -115,36 +119,65 @@ def fetch_latest_release():
 def find_asset(release):
     """Asset zip de la release (preferimos el del port para Linux)."""
     assets = [asset for asset in (release or {}).get("assets") or []
-              if str(asset.get("name", "")).lower().endswith(".zip")]
+              if str(asset.get("name", "")).lower().endswith(".zip")
+              and str(asset.get("name", "")).startswith(ASSET_PREFIX)]
     if not assets:
         return None
     assets.sort(key=lambda asset: (
         0 if str(asset.get("name", "")).startswith(ASSET_PREFIX) else 1,
         str(asset.get("name", ""))))
-    return assets[0]
+    selected = dict(assets[0])
+    checksum = next((item for item in release.get("assets", [])
+                     if item.get("name") == selected.get("name", "") + ".sha256"), None)
+    if checksum:
+        selected["checksum_url"] = checksum.get("browser_download_url")
+    return selected
 
 
 def download_asset(asset, destination, progress=None):
-    """Descarga el asset y devuelve la ruta local."""
+    """Descarga de forma atomica y comprueba el tamaño y hash publicados."""
     url = (asset or {}).get("browser_download_url")
     if not url:
         raise UpdateError("La release no tiene un archivo descargable.")
-    total = int((asset or {}).get("size") or 0)
-    done = 0
-    try:
-        with _request(url, timeout=120) as response, \
-                open(destination, "wb") as file:
-            while True:
-                chunk = response.read(262144)
-                if not chunk:
-                    break
-                file.write(chunk)
-                done += len(chunk)
-                if progress:
-                    progress(done, total)
-    except (urllib.error.URLError, OSError) as error:
-        raise UpdateError("No se pudo descargar la actualizacion: %s" % error)
-    return destination
+    expected_size = int(asset.get("size") or 0)
+    expected_digest = str(asset.get("digest") or "")
+    if not expected_digest and asset.get("checksum_url"):
+        try:
+            with _request(asset["checksum_url"]) as response:
+                checksum = response.read(512).decode("ascii").split()[0]
+            if re.fullmatch(r"[0-9a-fA-F]{64}", checksum):
+                expected_digest = "sha256:" + checksum.lower()
+        except (urllib.error.URLError, OSError, ValueError, IndexError):
+            pass  # Las releases antiguas no publicaban un archivo de checksum.
+    part = destination + ".part"
+    last_error = None
+    for _ in range(2):
+        done = 0
+        digest = hashlib.sha256()
+        try:
+            with _request(url, timeout=120) as response, open(part, "wb") as file:
+                total = expected_size or int(getattr(response, "headers", {}).get("Content-Length") or 0)
+                while True:
+                    chunk = response.read(262144)
+                    if not chunk:
+                        break
+                    file.write(chunk)
+                    digest.update(chunk)
+                    done += len(chunk)
+                    if progress:
+                        progress(done, total)
+                if total and done != total:
+                    raise UpdateError("La descarga quedo incompleta.")
+                if expected_digest.startswith("sha256:") and digest.hexdigest() != expected_digest[7:]:
+                    raise UpdateError("El archivo descargado no coincide con el SHA-256 publicado.")
+            os.replace(part, destination)
+            return destination
+        except (urllib.error.URLError, OSError, http.client.HTTPException, UpdateError) as error:
+            last_error = error
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
+    raise UpdateError("No se pudo descargar la actualizacion: %s" % last_error)
 
 
 def _archive_root(archive):
@@ -168,7 +201,7 @@ def _copy_tree(source, target, skip_names=()):
                                                                   relative)
         os.makedirs(target_root, exist_ok=True)
         for name in files:
-            if name.endswith(".pyc"):
+            if name.endswith(".pyc") or name in skip_names:
                 continue
             shutil.copy2(os.path.join(root, name),
                          os.path.join(target_root, name))
@@ -177,23 +210,33 @@ def _copy_tree(source, target, skip_names=()):
 
 
 def backup_current(app_dir, source_dir):
-    """Copia los archivos de app_dir que la actualizacion va a pisar."""
+    """Guarda exclusivamente los archivos que va a reemplazar esta actualizacion."""
     backup_dir = os.path.join(app_dir, BACKUP_DIR)
     try:
-        for root, dirs, files in os.walk(source_dir):
-            dirs[:] = [name for name in dirs if name not in KEEP_NAMES]
-            relative = os.path.relpath(root, source_dir)
-            target_root = (backup_dir if relative == "."
-                           else os.path.join(backup_dir, relative))
-            for name in files:
-                if name.endswith(".pyc"):
-                    continue
-                origin = (os.path.join(app_dir, relative, name)
-                          if relative != "." else os.path.join(app_dir, name))
-                if not os.path.isfile(origin):
-                    continue
-                os.makedirs(target_root, exist_ok=True)
-                shutil.copy2(origin, os.path.join(target_root, name))
+        with tempfile.TemporaryDirectory(prefix=".update-backup-", dir=app_dir) as staging:
+            fresh = os.path.join(staging, "fresh")
+            os.makedirs(fresh)
+            for root, dirs, files in os.walk(source_dir):
+                dirs[:] = [name for name in dirs if name not in KEEP_NAMES]
+                relative = os.path.relpath(root, source_dir)
+                target_root = os.path.join(fresh, relative)
+                for name in files:
+                    if name.endswith(".pyc") or name in KEEP_NAMES:
+                        continue
+                    origin = os.path.join(app_dir, relative, name)
+                    if not os.path.isfile(origin):
+                        continue
+                    os.makedirs(target_root, exist_ok=True)
+                    shutil.copy2(origin, os.path.join(target_root, name))
+            previous = os.path.join(staging, "previous")
+            if os.path.lexists(backup_dir):
+                os.replace(backup_dir, previous)
+            try:
+                os.replace(fresh, backup_dir)
+            except OSError:
+                if os.path.lexists(previous):
+                    os.replace(previous, backup_dir)
+                raise
     except OSError:
         return None
     return backup_dir
@@ -208,7 +251,7 @@ def _restore_backup(app_dir, backup, source):
         target_root = app_dir if relative == "." else os.path.join(app_dir, relative)
         backup_root = backup if relative == "." else os.path.join(backup, relative)
         for name in files:
-            if name.endswith(".pyc"):
+            if name.endswith(".pyc") or name in KEEP_NAMES:
                 continue
             if os.path.isfile(os.path.join(backup_root, name)):
                 continue
@@ -234,6 +277,11 @@ def apply_update(archive_path, app_dir):
         try:
             with zipfile.ZipFile(archive_path) as zip_file:
                 for info in zip_file.infolist():
+                    parts = info.filename.replace("\\", "/").split("/")
+                    if (info.filename.startswith(("/", "\\")) or ".." in parts
+                            or re.match(r"^[A-Za-z]:", info.filename)
+                            or stat.S_ISLNK(info.external_attr >> 16)):
+                        raise UpdateError("El zip contiene una ruta no valida.")
                     path = zip_file.extract(info, work)
                     executable = (info.external_attr >> 16) & 0o111
                     if executable and not info.is_dir():  # extract ignora los permisos del zip
@@ -243,7 +291,10 @@ def apply_update(archive_path, app_dir):
                               % error)
         roots = [name for name in os.listdir(work)
                  if os.path.isdir(os.path.join(work, name))]
-        source = os.path.join(work, roots[0]) if len(roots) == 1 else work
+        source = work if os.path.isfile(os.path.join(work, "main.py")) else (
+            os.path.join(work, roots[0]) if len(roots) == 1 else work)
+        if not os.path.isfile(os.path.join(source, "main.py")):
+            raise UpdateError("El zip no contiene una instalacion del loader.")
         backup = backup_current(app_dir, source)
         if backup is None:
             raise UpdateError("No se pudo guardar la copia de seguridad; "
@@ -259,6 +310,7 @@ def apply_update(archive_path, app_dir):
                           "(%s)." % rollback_error)
             raise UpdateError("No se pudieron copiar los archivos: %s %s"
                               % (error, detail))
+    ensure_scripts_executable(app_dir)
     return {"files": files, "backup": backup}
 
 
@@ -267,9 +319,10 @@ def restart(app_dir):
     try:
         if is_frozen():
             command = [sys.executable]
+        elif sys.platform.startswith("linux") and os.path.isfile(os.path.join(app_dir, "run-linux.sh")):
+            command = ["bash", os.path.join(app_dir, "run-linux.sh")]
         else:
-            command = [sys.executable or "python3",
-                       os.path.join(app_dir, "main.py")]
+            command = [sys.executable or "python3", os.path.join(app_dir, "main.py")]
         subprocess.Popen(command, cwd=app_dir, start_new_session=True,
                          stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL)

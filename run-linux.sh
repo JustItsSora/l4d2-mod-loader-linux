@@ -122,7 +122,7 @@ fi
 # ─── Dependencias de Python (requirements.txt) ──────────────────────
 # Se comprueban en cada arranque: si una instalacion anterior se corto (sin red),
 # el .venv ya existia y nunca se reparaba.
-if ! .venv/bin/python -c 'import flet, PIL' >/dev/null 2>&1; then
+if ! .venv/bin/python -c 'import flet, PIL; from importlib.metadata import version; from pathlib import Path; import re; pins = re.findall(r"^([a-zA-Z0-9_-]+)(?:\[[^\]]+\])?==([^\s]+)", Path("requirements.txt").read_text(), re.M); assert all(version(name) == value for name, value in pins)' >/dev/null 2>&1; then
   echo "[*] Instalando dependencias (requirements.txt)..."
   if ! .venv/bin/python -m pip install -r requirements.txt; then
     echo "[!] No se pudieron instalar las dependencias (¿sin conexión?)."

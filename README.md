@@ -10,7 +10,15 @@
 > `steamapps/workshop/content/550`.
 > Ver `NOTICE.md` para el detalle de autoria y licencia.
 
-**Version actual: 2.3.1.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+**Version actual: 2.4.0.** La version aparece en la interfaz y en el reporte de diagnostico copiado para identificar cada entrega.
+
+## Novedades de 2.4.0
+
+* Recupera modpacks después de reinstalar el juego y evita montajes duplicados.
+* Los fondos del menú se cargan mediante VPK prioritario y llenan la pantalla; se pueden reparar tras una verificación de Steam.
+* Sprays de cualquier dimensión en formatos VTF compatibles, ajuste al área cuadrada del decal, fotogramas alineados y mipmaps completos.
+* Autoactualización con descarga reintentable, validación SHA-256 cuando GitHub publica el digest, copias de seguridad renovadas, reinicio y comprobación de dependencias.
+* Lanzadores para MX Linux (Python 3.11/3.13) y Bazzite mediante Distrobox.
 
 ## Novedades de 2.3.1: auto-actualizador sin depender de la API
 
