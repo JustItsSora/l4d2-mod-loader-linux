@@ -285,6 +285,16 @@ class SprayFormatTests(Fixture):
                     self.assertEqual(file.read(), original)
                 self.assertTrue(sprays.uninstall_spray(self.game, self.log))
 
+    def test_single_mip_vtf_regenerated_with_full_chain(self):
+        source = os.path.join(self.game, 'one_mip.vtf')
+        make_vtf(source, 256, 256, 15)
+        saved = sprays.create_spray(source, 'repaired')
+        info = sprays.validate_vtf(saved)
+        self.assertEqual(info['format'], 'BGRA8888')
+        self.assertEqual(info['mips'], 9)
+        self.assertLessEqual(os.path.getsize(saved), sprays.MAX_SPRAY_BYTES)
+        self.assertTrue(sprays.install_spray(self.game, 'repaired', self.log))
+
     def test_existing_large_library_vtf_is_adapted_on_install(self):
         source = os.path.join(sprays.sprays_dir(), 'legacy.vtf')
         make_vtf(source, 1024, 512, 15, 9)
@@ -324,7 +334,7 @@ class SprayFormatTests(Fixture):
         self.assertEqual(struct.unpack_from('<H', data, 24)[0], 2)
         self.assertLess(len(data), 512 * 1024)
         fmt = struct.unpack_from('<i', data, 52)[0]
-        self.assertEqual(len(data), 80 + 2 * level_bytes(fmt, 256, 256))
+        self.assertEqual(len(data), 80 + 2 * sum(level_bytes(fmt, 256 >> i, 256 >> i) for i in range(9)))
 
     def test_write_vtf_stores_the_top_row_first(self):
         image = Image.new('RGBA', (64, 64), (0, 0, 255, 255))
@@ -346,7 +356,7 @@ class SprayFormatTests(Fixture):
         with open(path, 'rb') as file:
             data = file.read()
         self.assertEqual(struct.unpack_from('<i', data, 52)[0], 15)
-        self.assertEqual(len(data), 80 + 2 * level_bytes(15, 256, 256))
+        self.assertEqual(len(data), 80 + 2 * sum(level_bytes(15, 256 >> i, 256 >> i) for i in range(9)))
         self.assertEqual(decode_vtf(path, 0).getpixel((20, 10)), (255, 0, 0, 255))
         self.assertEqual(decode_vtf(path, 1).getpixel((20, 10)), (0, 255, 0, 255))
         self.assertEqual(decode_vtf(path, 0).getpixel((20, 250))[3], 0)

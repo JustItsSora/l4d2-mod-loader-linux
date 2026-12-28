@@ -186,7 +186,7 @@ def validate_vtf(path):
         raise ValueError('El VTF esta incompleto o danado: faltan %d bytes.' % (needed - total))
     return {'width': width, 'height': height, 'frames': frames,
             'version': (major, minor), 'format': VTF_FORMATS[fmt][0],
-            'format_id': fmt, 'offset': offset}
+            'format_id': fmt, 'offset': offset, 'mips': mips}
 
 
 def _rgb565(r, g, b):
@@ -277,6 +277,11 @@ def _fit_frame(frame, size):
     return canvas
 
 
+def _mip_chain_bytes(fmt, size):
+    return sum(_level_bytes(fmt, max(1, size >> level), max(1, size >> level))
+               for level in range(size.bit_length()))
+
+
 def _compressed_vtf(frames, size):
     images = [_fit_frame(frame, size) for frame in frames]
     has_alpha = any(image.getextrema()[3][0] < 255 for image in images)
@@ -284,11 +289,15 @@ def _compressed_vtf(frames, size):
     sample = images[0].convert('RGB').resize((16, 16), Image.BOX).tobytes()
     reflectivity = tuple(sum(sample[channel::3]) / (256.0 * 255.0)
                          for channel in range(3))
+    mips = [_mips(image) for image in images]
     header = struct.pack(
         VTF_HEADER, b'VTF\0', 7, 2, 80, size, size,
-        0x2000 if has_alpha else 0, len(images), 0,
-        *reflectivity, 1.0, fmt, 1, 0xFFFFFFFF, 0, 0, 1).ljust(80, b'\0')
-    data = header + b''.join(_compressed_frame(image, has_alpha) for image in images)
+        0x200 if not has_alpha else 0x2200, len(images), 0,
+        *reflectivity, 1.0, fmt, len(mips[0]), 0xFFFFFFFF, 0, 0, 1).ljust(80, b'\0')
+    # VTF almacena cada nivel del menor al mayor, con todos sus fotogramas juntos.
+    data = header + b''.join(_compressed_frame(mips[frame][level], has_alpha)
+                             for level in range(len(mips[0]) - 1, -1, -1)
+                             for frame in range(len(images)))
     if len(data) > MAX_SPRAY_BYTES:
         raise ValueError('El spray animado supera 512 KB; usa menos fotogramas.')
     return data
@@ -301,7 +310,7 @@ def write_animated_vtf(path, frames):
     fitted = [_fit_frame(frame, size) for frame in frames]
     has_alpha = any(image.getextrema()[3][0] < 255 for image in fitted)
     fmt = DXT5 if has_alpha else DXT1
-    while 80 + _level_bytes(fmt, size, size) * len(frames) > MAX_SPRAY_BYTES:
+    while 80 + _mip_chain_bytes(fmt, size) * len(frames) > MAX_SPRAY_BYTES:
         size //= 2
     data = _compressed_vtf(fitted, size)
     _atomic_write_bytes(path, data)
@@ -314,13 +323,14 @@ def _spray_vtf_bytes(path):
     frames, fmt = info['frames'], info['format_id']
     if (width <= SPRAY_SIZE and height <= SPRAY_SIZE
             and not width & (width - 1) and not height & (height - 1)
+            and info['mips'] == max(width, height).bit_length()
             and os.path.getsize(path) <= MAX_SPRAY_BYTES):
         with open(path, 'rb') as file:
             return file.read()
     size = SPRAY_SIZE
-    while size > 4 and 80 + _level_bytes(DXT5, size, size) * frames > MAX_SPRAY_BYTES:
+    while size > 4 and 80 + _mip_chain_bytes(DXT5, size) * frames > MAX_SPRAY_BYTES:
         size //= 2
-    if 80 + _level_bytes(DXT5, size, size) * frames > MAX_SPRAY_BYTES:
+    if 80 + _mip_chain_bytes(DXT5, size) * frames > MAX_SPRAY_BYTES:
         raise ValueError('El VTF tiene demasiados fotogramas para el limite de 512 KB.')
     # Decodificar solo el mip mayor de cada fotograma, luego reducirlo sin deformar.
     length = _level_bytes(fmt, width, height)
@@ -336,6 +346,9 @@ def _spray_vtf_bytes(path):
                 image = Image.frombytes('RGBA', (width, height), payload, 'raw',
                                         'BGRA' if fmt == 12 else 'RGBA')
             images.append(_fit_frame(image, size))
+    if frames == 1:
+        # BGRA8888 conserva el detalle y evita artefactos de compresion de decals.
+        return vtf_bytes(images[0], MAX_SPRAY_BYTES, flags=0x2200)
     return _compressed_vtf(images, size)
 
 
@@ -399,7 +412,7 @@ def _mips(image):
     return mips
 
 
-def vtf_bytes(image, max_bytes=None):
+def vtf_bytes(image, max_bytes=None, flags=0x2000):
     width, height = image.size
     if width <= 0 or height <= 0 or width & (width - 1) or height & (height - 1):
         raise ValueError('El VTF requiere dimensiones potencia de dos.')
@@ -408,7 +421,7 @@ def vtf_bytes(image, max_bytes=None):
     reflectivity = tuple(sum(sample[channel::3]) / (256.0 * 255.0)
                          for channel in range(3))
     header = struct.pack(
-        VTF_HEADER, b'VTF\0', 7, 2, 80, width, height, 0x2000, 1, 0,
+        VTF_HEADER, b'VTF\0', 7, 2, 80, width, height, flags, 1, 0,
         *reflectivity, 1.0, 12, len(mips), 0xFFFFFFFF, 0, 0, 1)
     header = header.ljust(80, b'\0')
     chunks = [header]
@@ -451,7 +464,7 @@ def install_spray(l4d2, name, log=print):
         else:
             with Image.open(library_png) as image:
                 image.load()
-                vtf = vtf_bytes(image, max_bytes=MAX_SPRAY_BYTES)
+                vtf = vtf_bytes(image, max_bytes=MAX_SPRAY_BYTES, flags=0x2200)
     except (OSError, ValueError) as ex:
         log('[!] No se pudo crear el VTF: %s' % ex)
         return False
