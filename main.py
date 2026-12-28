@@ -2572,6 +2572,8 @@ def main(page: ft.Page):
                     % (len(info['images']), info['videos_hidden'])
                     if info['installed'] else
                     "Fondo original: 5 vídeos del menú activos.")
+                if info['needs_repair']:
+                    status_text.value = "El fondo necesita reparación. Pulsa Reparar fondo."
             try:
                 status_text.update()
             except Exception:
@@ -2621,6 +2623,17 @@ def main(page: ft.Page):
                    else (errors[-1] if errors else "No se pudo instalar el fondo."),
                    "ok" if ok else "err")
 
+        async def repair_menu(ev=None):
+            if not state["l4d2"] or not await require_game_closed():
+                return
+            errors = []
+            ok = await asyncio.to_thread(
+                l4d2_menu.repair_backgrounds, state["l4d2"], _capture_log(errors))
+            refresh()
+            notify("Fondo reparado. Reinicia L4D2." if ok else
+                   (errors[-1] if errors else "No se pudo reparar el fondo."),
+                   "ok" if ok else "err")
+
         async def restore_menu(ev=None):
             if not state["l4d2"]:
                 notify("No se encontró L4D2.", "warn")
@@ -2646,6 +2659,8 @@ def main(page: ft.Page):
             ft.Row([ft.FilledButton(
                 "Instalar fondo",
                 on_click=lambda e: track_task(page.run_task(install_menu, e))),
+                    ft.TextButton("Reparar fondo", on_click=lambda e: track_task(
+                        page.run_task(repair_menu, e))),
                     ft.TextButton("Restaurar original", on_click=lambda e: track_task(
                         page.run_task(restore_menu, e)))], spacing=8),
         ], spacing=12, tight=True)

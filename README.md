@@ -34,7 +34,7 @@
 
 ## Novedades de 2.1: fondo del menú
 
-* **Fondo del menú**: elige hasta 5 imágenes y pulsa «Instalar fondo». El loader genera los `materials/console/background0X.vtf` (normal y widescreen, 1024x1024 y 1024x512) y aparta los vídeos `media/l4d2_background0X.bik` originales a una copia de seguridad. «Restaurar original» devuelve los vídeos y borra solo los archivos creados por el loader. Requiere L4D2 cerrado y reiniciar el juego para ver el cambio.
+* **Fondo del menú**: elige hasta 5 imágenes y pulsa «Instalar fondo». El loader recorta la imagen al formato 4:3 o 16:9 para llenar la pantalla, genera las texturas VTF y las empaqueta en un VPK con prioridad en `gameinfo.txt`. Se apartan los vídeos `media/l4d2_background0X.bik` originales a una copia de seguridad. Si Steam repone los vídeos o elimina la ruta de carga, pulsa «Reparar fondo». «Restaurar original» devuelve los vídeos y borra solo los archivos creados por el loader. Requiere L4D2 cerrado y reiniciar el juego para ver el cambio.
 * Se conservan todas las funciones de la 2.0 (sprays, mira/glows/binds y CLI).
 
 ## Novedades de 2.0: funciones de EITOX en Linux

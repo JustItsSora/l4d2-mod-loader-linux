@@ -404,6 +404,8 @@ class GameFixture(Fixture):
         self.media = os.path.join(self.content, 'media')
         self.console = os.path.join(self.content, 'materials', 'console')
         os.makedirs(self.media)
+        with open(os.path.join(self.content, "gameinfo.txt"), "w") as file:
+            file.write("GameInfo\n{\n FileSystem\n {\n SearchPaths\n {\n Game left4dead2\n }\n }\n}\n")
         for slot in menu.SLOTS:
             with open(os.path.join(self.media, 'l4d2_background%s.bik' % slot), 'wb') as file:
                 file.write(('bik-%s|' % slot).encode() * 300)
@@ -438,10 +440,39 @@ class MenuTests(GameFixture):
                 self.media, 'l4d2_background%s.bik' % slot)))
         info = menu.status(self.game)
         self.assertTrue(info['installed'])
+        self.assertTrue(menu._mounted(self.game))
+        self.assertTrue(os.path.isfile(menu._pack_path(self.game)))
         self.assertEqual(info['videos_hidden'], 5)
         # el motor solo monta left4dead2/: nada debe quedar en la raiz del juego
         self.assertFalse(os.path.exists(os.path.join(self.game, 'materials')))
         self.assertFalse(os.path.exists(os.path.join(self.game, 'media')))
+
+    def test_fit_fills_every_pixel_without_black_padding(self):
+        source = os.path.join(self.game, 'portrait.png')
+        Image.new('RGB', (200, 600), (255, 0, 0)).save(source)
+        for size in ((1024, 512), (1024, 1024)):
+            image = menu._fit(source, size)
+            self.assertEqual(image.size, size)
+            self.assertEqual(image.getpixel((0, 0)), (255, 0, 0, 255))
+            self.assertEqual(image.getpixel((size[0] - 1, size[1] - 1)), (255, 0, 0, 255))
+
+    def test_menu_fallback_and_repair_after_steam_restores_videos(self):
+        self.assertTrue(menu.install_backgrounds(self.game, self.images(), self.log))
+        materials = os.path.join(self.content, 'materials')
+        exit_texture = os.path.join(materials, 'vgui', 'maps', 'background01_exit_widescreen.vtf')
+        self.assertTrue(os.path.isfile(exit_texture))
+        self.assertTrue(os.path.isfile(os.path.join(self.console, 'background_menu_widescreen.vtf')))
+        video = 'l4d2_background01.bik'
+        shutil.copyfile(os.path.join(menu.backup_dir(self.game), video), os.path.join(self.media, video))
+        os.remove(exit_texture)
+        self.assertTrue(menu.status(self.game)['needs_repair'])
+        self.assertTrue(menu.repair_backgrounds(self.game, self.log))
+        self.assertTrue(os.path.isfile(exit_texture))
+        self.assertFalse(os.path.exists(os.path.join(self.media, video)))
+        self.assertFalse(menu.status(self.game)['needs_repair'])
+        self.assertTrue(menu.restore(self.game, self.log))
+        self.assertTrue(os.path.isfile(os.path.join(self.media, video)))
+        self.assertFalse(os.path.exists(exit_texture))
 
     def test_restore_returns_the_game_to_its_exact_original_state(self):
         images = self.images()
