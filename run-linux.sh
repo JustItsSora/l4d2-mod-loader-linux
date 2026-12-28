@@ -135,7 +135,7 @@ fi
 have_lib() {
   local ldconfig
   ldconfig="$(command -v ldconfig || echo /sbin/ldconfig)"
-  "$ldconfig" -p 2>/dev/null | grep -qF -- "$1"
+  "$ldconfig" -p 2>/dev/null | grep -F -- "$1" >/dev/null
 }
 
 missing=""

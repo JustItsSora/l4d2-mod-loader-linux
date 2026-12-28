@@ -16,7 +16,8 @@ from l4d2_game import (
     workshop_content_dirs,
     workshop_detected,
 )
-from l4d2_addonlist import disable_workshop, pending_changes, restore_entries
+from l4d2_addonlist import (disable_entries, pending_changes, read_entries,
+                           restore_entries, workshop_entry)
 from l4d2_metadata import (
     CATEGORY_KEYWORDS,
     _REQUIRES_RE,
@@ -874,15 +875,26 @@ def apply_pack(l4d2, pack, members, log=print):
     members = [str(m) for m in members if str(m).isdigit()]
     records = _managed_records(l4d2)
     managed_members = sorted(m for m in members if m in records)
+    if not enable(l4d2, [pack], log):
+        return False
     if managed_members and not disable(l4d2, managed_members, log):
         log("[!] No se pudieron quitar los mods que ya incluye el modpack.")
         return False
-    if not enable(l4d2, [pack], log):
+    native_values = {workshop_entry(member): "0" for member in members}
+    addons_dir = os.path.join(l4d2, "left4dead2", "addons")
+    try:
+        relative = os.path.relpath(os.path.abspath(pack["path"]), addons_dir)
+    except ValueError:  # Windows: source and game on different drives.
+        relative = None
+    if relative and not relative.startswith(os.pardir + os.sep) and relative != os.pardir:
+        native_values[relative.replace(os.sep, "\\")] = "0"
+    changed = disable_entries(l4d2, native_values, log)
+    if changed:
+        log("[*] Addons nativos desactivados en addonlist.txt: %d" % len(changed))
+    current = read_entries(l4d2)
+    if any(current.get(name) not in (None, "0") for name in native_values):
+        log("[!] Quedan addons nativos activos; no se pudo evitar la carga duplicada.")
         return False
-    if members:
-        changed = disable_workshop(l4d2, members, log)
-        if changed:
-            log("[*] Mods del Workshop desactivados en addonlist.txt: %d" % len(changed))
     log("[OK] Modpack aplicado: %s" % (pack.get('title') or pack.get('id')))
     return True
 

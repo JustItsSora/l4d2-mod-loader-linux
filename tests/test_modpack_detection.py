@@ -170,6 +170,12 @@ class AddonListTests(unittest.TestCase):
         self.assertIn('"workshop\\111.vpk"\t\t"1"', text)
         self.assertIn('"workshop\\222.vpk"\t\t"0"', text)
 
+    def test_restore_clears_state_if_game_already_restored_entry(self):
+        addonlist.disable_workshop(self.tmp.name, ["111"])
+        addonlist.set_entry_values(self.tmp.name, {"workshop\\111.vpk": "1"})
+        self.assertTrue(addonlist.restore_entries(self.tmp.name))
+        self.assertEqual(addonlist.pending_changes(self.tmp.name), {})
+
     def test_other_entries_are_untouched(self):
         addonlist.disable_workshop(self.tmp.name, ["111"])
         self.assertIn('"pack_mods.vpk"\t\t"1"', self.read())
@@ -227,6 +233,17 @@ class ApplyPackTests(unittest.TestCase):
                          {"local_pack"})
         self.assertFalse(os.path.isdir(
             os.path.join(self.tmp.name, "mods", "111")))
+
+    def test_local_pack_is_not_mounted_twice(self):
+        path = os.path.join(self.left4dead2, "addons", "pack.vpk")
+        with open(path, "wb") as file:
+            file.write(make_vpk([("txt", " ", "addoninfo", b"pack")]))
+        with open(os.path.join(self.left4dead2, "addonlist.txt"), "w") as file:
+            file.write('"AddonList"\n{\n\t"pack.vpk" "1"\n}\n')
+        self.assertTrue(core.apply_pack(self.tmp.name, {"id": "local_pack", "path": path}, [], self.log))
+        self.assertEqual(addonlist.read_entries(self.tmp.name)["pack.vpk"], "0")
+        self.assertTrue(addonlist.restore_entries(self.tmp.name))
+        self.assertEqual(addonlist.read_entries(self.tmp.name)["pack.vpk"], "1")
 
     def test_invalid_pack_is_rejected(self):
         self.assertFalse(core.apply_pack(self.tmp.name, {}, [], self.log))

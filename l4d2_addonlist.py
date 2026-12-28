@@ -106,6 +106,11 @@ def disable_workshop(l4d2, addon_ids, log=print):
     if not ids:
         return {}
     values = {workshop_entry(i): "0" for i in ids}
+    return disable_entries(l4d2, values, log)
+
+
+def disable_entries(l4d2, values, log=print):
+    """Desactiva entradas nativas y conserva sus valores anteriores."""
     current = read_entries(l4d2)
     previous = {name: current[name] for name in values
                 if name in current and current[name] != "0"}
@@ -129,8 +134,10 @@ def restore_entries(l4d2, log=print):
         return False
     values = {name: (value if value in ("0", "1") else "1")
               for name, value in entry.items()}
-    changed = set_entry_values(l4d2, values, log)
-    failed = [name for name in values if name not in changed]
+    set_entry_values(l4d2, values, log)
+    current = read_entries(l4d2)
+    failed = [name for name, value in values.items()
+              if current.get(name) != value]
     remaining = {name: value for name, value in entry.items()
                  if name in failed}
     if remaining:

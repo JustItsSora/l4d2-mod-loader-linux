@@ -38,6 +38,8 @@ def cmd_detect(args):
 def cmd_diagnose(args):
     l4d2, state = _resolve()
     state['l4d2'] = l4d2
+    if l4d2:
+        state['addons'] = core.list_addons(l4d2)
     snapshot = diagnostics.collect_health_snapshot(
         state, _cfg_path, refresh_running=True, log=_log)
     for key in ('game_found', 'game_running', 'workshop_exists',
