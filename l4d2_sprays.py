@@ -13,6 +13,7 @@ from l4d2_locking import locked_installation
 from l4d2_storage import _app_dir, _atomic_write_bytes, _atomic_write_text, load_json
 
 SPRAY_SIZE = 256
+VALVE_SPRAY_SIZE = 128  # Resolucion de los sprays originales de L4D2.
 MAX_SPRAY_BYTES = 512 * 1024
 MAX_GIF_FRAMES = 8
 VTF_HEADER = '<4s2IIHHIHH4x3f4xfIBIBBH'
@@ -323,11 +324,11 @@ def write_animated_vtf(path, frames):
     return {'path': path, 'frames': len(frames), 'size': len(data)}
 
 
-def _spray_vtf_bytes(path):
+def _spray_vtf_bytes(path, target_size=None):
     info = validate_vtf(path)
     width, height = info['width'], info['height']
     frames, fmt = info['frames'], info['format_id']
-    size = SPRAY_SIZE
+    size = target_size or SPRAY_SIZE
     while size > 4 and 80 + _mip_chain_bytes(DXT5, size) * frames > MAX_SPRAY_BYTES:
         size //= 2
     if 80 + _mip_chain_bytes(DXT5, size) * frames > MAX_SPRAY_BYTES:
@@ -347,7 +348,8 @@ def _spray_vtf_bytes(path):
                                         'BGRA' if fmt == 12 else 'RGBA')
             images.append(image)
     crop = _shared_crop(images)
-    if (width == height and width <= SPRAY_SIZE and not width & (width - 1)
+    compatible_size = width == size if target_size else width <= SPRAY_SIZE
+    if (width == height and compatible_size and not width & (width - 1)
             and crop == (0, 0, width, height)
             and info['mips'] == width.bit_length()
             and os.path.getsize(path) <= MAX_SPRAY_BYTES):
@@ -454,6 +456,60 @@ def _game_running_safe(log):
         return True
 
 
+SPRAY_SCALE_FIX_ID = 'local_spray_scale_fix'
+
+
+def _decal_texture(path, complete=False):
+    from l4d2_vpk import _read_vpk_tree, _entries
+    tree, data_start = _read_vpk_tree(path)
+    if tree is None:
+        return None
+    for ext, directory, name, preload, archive, offset, length in _entries(tree):
+        if (ext, directory, name) != (b'vtf', b'materials/decals', b'bloodstain_hand'):
+            continue
+        source = path if archive == 0x7fff else path.replace('_dir.vpk', '_%03d.vpk' % archive)
+        try:
+            with open(source, 'rb') as file:
+                file.seek(offset + (data_start if archive == 0x7fff else 0))
+                data = preload + file.read(length if complete else min(length, 80))
+            return data if data[:4] == b'VTF\0' and len(data) >= 20 else None
+        except OSError:
+            return None
+    return None
+
+
+def _fix_spray_scale(l4d2, log=print):
+    from l4d2_addonlist import read_entries
+    from l4d2_core import currently_enabled, enable, _valid_addon_id
+    addons = os.path.join(l4d2, 'left4dead2', 'addons')
+    candidates = []
+    for name, active in read_entries(l4d2).items():
+        relative = name.replace('\\', '/')
+        if (active == '1' and relative.lower().endswith('.vpk')
+                and '..' not in relative.split('/') and not relative.startswith('/')
+                and not re.match(r'^[A-Za-z]:', relative)):
+            path = os.path.join(addons, *relative.split('/'))
+            candidates.append(path)
+    candidates.extend(os.path.join(l4d2, 'mods', aid, 'pak01_dir.vpk')
+                      for aid in currently_enabled(l4d2)
+                      if aid != SPRAY_SCALE_FIX_ID and _valid_addon_id(aid))
+    for path in candidates:
+        header = _decal_texture(path)
+        if header and min(struct.unpack_from('<HH', header, 16)) < VALVE_SPRAY_SIZE:
+            break
+    else:
+        return True
+    stock = _decal_texture(os.path.join(l4d2, 'left4dead2', 'pak01_dir.vpk'), complete=True)
+    if not stock or struct.unpack_from('<HH', stock, 16) != (VALVE_SPRAY_SIZE, VALVE_SPRAY_SIZE):
+        log('[!] No se encontro la textura original de escala de los sprays.')
+        return False
+    from l4d2_menu import _pack_bytes
+    source = os.path.join(_app_dir(), SPRAY_SCALE_FIX_ID + '.vpk')
+    _atomic_write_bytes(source, _pack_bytes({'decals/bloodstain_hand.vtf': stock}))
+    log('[*] Reparando la escala de sprays reducida por un addon.')
+    return enable(l4d2, [{'id': SPRAY_SCALE_FIX_ID, 'path': source}], log)
+
+
 @locked_installation
 def install_spray(l4d2, name, log=print):
     if not l4d2 or _game_running_safe(log):
@@ -467,11 +523,12 @@ def install_spray(l4d2, name, log=print):
         return False
     try:    # el VTF se prepara y valida entero antes de tocar el juego
         if os.path.isfile(library_vtf):
-            vtf = _spray_vtf_bytes(library_vtf)
+            vtf = _spray_vtf_bytes(library_vtf, VALVE_SPRAY_SIZE)
         else:
             with Image.open(library_png) as image:
                 image.load()
-                vtf = vtf_bytes(image, max_bytes=MAX_SPRAY_BYTES, flags=0x2200)
+                vtf = vtf_bytes(_fit_frame(image, VALVE_SPRAY_SIZE),
+                                max_bytes=MAX_SPRAY_BYTES, flags=0x2200)
     except (OSError, ValueError) as ex:
         log('[!] No se pudo crear el VTF: %s' % ex)
         return False
@@ -516,6 +573,12 @@ def install_spray(l4d2, name, log=print):
     if not registered_cvar:
         rollback()
         return False
+    try:
+        if not _fix_spray_scale(l4d2, log):
+            return False
+    except (OSError, ValueError) as ex:
+        log('[!] No se pudo reparar la escala del spray: %s' % ex)
+        return False
     log('[OK] Spray equipado: %s (%d bytes)' % (safe, len(vtf)))
     return True
 
@@ -551,6 +614,9 @@ def uninstall_spray(l4d2, log=print):
             return False
     except Exception as ex:
         log('[!] No se pudo quitar cl_logofile: %s' % ex)
+        return False
+    from l4d2_core import currently_enabled, disable
+    if SPRAY_SCALE_FIX_ID in currently_enabled(l4d2) and not disable(l4d2, [SPRAY_SCALE_FIX_ID], log):
         return False
     installed.pop(_key(l4d2), None)
     if not _save_installed(installed):

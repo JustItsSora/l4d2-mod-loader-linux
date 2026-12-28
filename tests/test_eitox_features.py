@@ -139,7 +139,7 @@ class SprayTests(Fixture):
         with open(base + '.vtf', 'rb') as file:
             header = file.read(80)
         self.assertEqual(header[:4], b'VTF\0')
-        self.assertEqual(struct.unpack_from('<HH', header, 16), (256, 256))
+        self.assertEqual(struct.unpack_from('<HH', header, 16), (128, 128))
         self.assertEqual(struct.unpack_from('<I', header, 12)[0], 80)
         self.assertTrue(os.path.getsize(base + '.vtf') < 512 * 1024)
         values = tools.read_values(self.game)
@@ -163,7 +163,7 @@ class SprayTests(Fixture):
         installed = os.path.join(sprays.custom_dir(self.game), 'foto.vtf')
         with open(installed, 'rb') as file:
             self.assertEqual(struct.unpack_from('<i', file.read(64), 52)[0], 12)
-        self.assertEqual(decode_vtf(installed).size, (256, 256))
+        self.assertEqual(decode_vtf(installed).size, (128, 128))
 
     def test_every_installed_spray_stays_registered_and_removal_is_exact(self):
         autoexec = os.path.join(self.cfg, 'autoexec.cfg')
@@ -216,7 +216,7 @@ class SprayTests(Fixture):
 
 
 class SprayFormatTests(Fixture):
-    def test_vtf_source_is_copied_and_installed_unchanged(self):
+    def test_vtf_source_is_preserved_and_installed_at_valve_resolution(self):
         original = os.path.join(self.game, 'rei.vtf')
         Image.new('RGBA', (256, 256), (30, 60, 90, 255)).save(
             os.path.join(self.game, 'base.png'))
@@ -226,11 +226,14 @@ class SprayFormatTests(Fixture):
         saved = sprays.create_spray(original, 'rei')
         self.assertTrue(saved.endswith('rei.vtf'))
         self.assertTrue(sprays.install_spray(self.game, 'rei', self.log))
-        with open(os.path.join(sprays.custom_dir(self.game), 'rei.vtf'), 'rb') as file:
+        with open(saved, 'rb') as file:
             self.assertEqual(file.read(), data)
+        installed = os.path.join(sprays.custom_dir(self.game), 'rei.vtf')
+        self.assertEqual(decode_vtf(installed).size, (128, 128))
+        self.assertEqual(decode_vtf(installed).getpixel((64, 64)), (30, 60, 90, 255))
         self.assertEqual([item['name'] for item in sprays.list_sprays()], ['rei'])
 
-    def test_supported_vtf_variants_install_byte_for_byte(self):
+    def test_supported_vtf_variants_equip_at_valve_resolution(self):
         variants = [  # (version menor, formato, ancho, alto, fotogramas, mips)
             (0, 12, 64, 64, 1, 7),     # BGRA8888, VTF 7.0
             (1, 0, 128, 128, 1, 8),    # RGBA8888, VTF 7.1
@@ -244,8 +247,13 @@ class SprayFormatTests(Fixture):
                 data = make_vtf(source, width, height, fmt, frames, mips, minor)
                 sprays.create_spray(source, 'ok')
                 self.assertTrue(sprays.install_spray(self.game, 'ok', self.log))
-                with open(os.path.join(sprays.custom_dir(self.game), 'ok.vtf'), 'rb') as file:
-                    self.assertEqual(file.read(), data)
+                installed = os.path.join(sprays.custom_dir(self.game), 'ok.vtf')
+                info = sprays.validate_vtf(installed)
+                self.assertEqual((info['width'], info['height']), (128, 128))
+                self.assertEqual(info['frames'], frames)
+                if width == height == 128:
+                    with open(installed, 'rb') as file:
+                        self.assertEqual(file.read(), data)
                 self.assertTrue(sprays.uninstall_spray(self.game, self.log))
 
     def test_unsupported_or_corrupt_vtf_is_rejected_with_a_clear_reason(self):
@@ -267,6 +275,31 @@ class SprayFormatTests(Fixture):
                 with self.assertRaisesRegex(ValueError, '(?i)' + pattern):
                     sprays.create_spray(path, 'mal')
                 self.assertEqual(sprays.list_sprays(), [])
+
+    def test_low_res_decal_override_gets_a_native_scale_patch(self):
+        from l4d2_core import currently_enabled
+        content = os.path.join(self.game, 'left4dead2')
+        workshop = os.path.join(content, 'addons', 'workshop')
+        os.makedirs(workshop)
+        stock = sprays.vtf_bytes(Image.new('RGBA', (128, 128), (100, 100, 100, 255)))
+        reduced = sprays.vtf_bytes(Image.new('RGBA', (16, 16), (100, 100, 100, 255)))
+        with open(os.path.join(content, 'pak01_dir.vpk'), 'wb') as file:
+            file.write(menu._pack_bytes({'decals/bloodstain_hand.vtf': stock}))
+        mod = menu._pack_bytes({'decals/bloodstain_hand.vtf': reduced})
+        addon = os.path.join(workshop, '123.vpk')
+        with open(addon, 'wb') as file:
+            file.write(mod)
+        with open(os.path.join(content, 'addonlist.txt'), 'w') as file:
+            file.write('"AddonList"\n{\n"workshop\\123.vpk" "1"\n}\n')
+        with open(os.path.join(content, 'gameinfo.txt'), 'w') as file:
+            file.write('GameInfo\n{\nFileSystem\n{\nSearchPaths\n{\nGame left4dead2\n}\n}\n}\n')
+        with mock.patch('l4d2_core.l4d2_running', return_value=False):
+            self.assertTrue(sprays._fix_spray_scale(self.game, self.log))
+        patch = os.path.join(self.game, 'mods', sprays.SPRAY_SCALE_FIX_ID, 'pak01_dir.vpk')
+        self.assertEqual(sprays._decal_texture(patch, complete=True), stock)
+        self.assertIn(sprays.SPRAY_SCALE_FIX_ID, currently_enabled(self.game))
+        with open(addon, 'rb') as file:
+            self.assertEqual(file.read(), mod)
 
     def test_spray_fills_the_default_square_without_transparent_margins(self):
         image = Image.new('RGBA', (300, 200), (0, 0, 0, 0))
